@@ -41,4 +41,19 @@
     <string name="notif_action_stop">Stop</string>
     <string name="empty_no_events">No events today</string>
     <string name="empty_no_permission">Grant calendar access to see events</string>
+
+    <!-- Google Calendar picker -->
+    <string name="google_picker_title">Google Calendar</string>
+    <string name="google_status_connected">Connected</string>
+    <string name="google_status_disconnected">Not connected</string>
+    <string name="google_status_loading">Loading calendars...</string>
+    <string name="google_status_error">Could not load calendars - check your connection</string>
+    <string name="google_sign_in">Sign in with Google</string>
+    <string name="google_sign_out">Disconnect</string>
+    <string name="google_hint">Read-only access to your Google Calendar (calendar.readonly). Tokens stay on this device and are never logged.</string>
+    <string name="google_connected">Google Calendar connected</string>
+    <string name="google_disconnected">Google account disconnected</string>
+    <string name="google_no_browser">No browser available to open the sign-in page</string>
+    <string name="google_no_calendars">No calendars found on this account</string>
+    <string name="google_error_no_client">Missing Google OAuth client ID. Set DAYFLOAT_GOOGLE_CLIENT_ID in gradle.properties and rebuild.</string>
 </resources>
