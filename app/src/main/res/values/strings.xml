@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DayFloat</string>
+    <string name="setup_title">DayFloat</string>
+    <string name="setup_subtitle">A floating day-view timeline for your tablet</string>
+    <string name="perm_section_title">Permissions</string>
+    <string name="perm_overlay_title">Display over other apps</string>
+    <string name="perm_overlay_desc">Needed to keep the timeline visible above other apps</string>
+    <string name="perm_calendar_title">Calendar access</string>
+    <string name="perm_calendar_desc">Reads today\'s events from your device calendar</string>
+    <string name="perm_notifications_title">Notifications</string>
+    <string name="perm_notifications_desc">Shows a silent status notification while the overlay runs</string>
+    <string name="status_checking">Checking...</string>
+    <string name="status_granted">Granted</string>
+    <string name="status_not_granted">Not granted</string>
+    <string name="status_not_required">Granted (not required on this Android version)</string>
+    <string name="btn_settings">Open</string>
+    <string name="btn_grant">Grant</string>
+    <string name="btn_ok">Done</string>
+    <string name="master_title">Show Floating Timeline</string>
+    <string name="master_desc">Starts the floating day view on top of any app</string>
+    <string name="size_section_title">Timeline size</string>
+    <string name="size_small">Small</string>
+    <string name="size_medium">Medium</string>
+    <string name="size_large">Large</string>
+    <string name="autotuck_title">Auto-tuck bubble</string>
+    <string name="autotuck_desc">Tuck the bubble halfway off-screen after 3 seconds of inactivity</string>
+    <string name="notif_channel_name">DayFloat overlay</string>
+    <string name="notif_channel_desc">Keeps the floating timeline service alive</string>
+    <string name="notif_title">DayFloat is running</string>
+    <string name="notif_text">Your day-view timeline is floating on screen</string>
+    <string name="notif_action_stop">Stop</string>
+    <string name="empty_no_events">No events today</string>
+    <string name="empty_no_permission">Grant calendar access to see events</string>
+</resources>
