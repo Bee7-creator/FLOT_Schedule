@@ -22,8 +22,8 @@ import com.google.android.material.button.MaterialButton
  *  - Not connected: a Sign in with Google button opens the system browser
  *    at the PKCE authorization URL from [GoogleAuth]; the redirect lands
  *    back here through the com.googleusercontent.apps deep-link intent
- *    filter (singleTask -> onNewIntent), the code is exchanged for tokens
- *    and the calendar list loads immediately.
+ *    filter (handled in BOTH onCreate and onNewIntent, singleTask), the
+ *    code is exchanged for tokens and the calendar list loads immediately.
  *  - Connected: every calendar from users/me/calendarList is shown with
  *    its color dot and a checkbox; the selection persists in [Prefs] and
  *    drives the overlay's Google data source. Disconnect revokes the
@@ -42,6 +42,9 @@ class CalendarPickerActivity : AppCompatActivity() {
     private lateinit var calendarsContainer: LinearLayout
 
     private var suppressCalendarCallback = false
+
+    /** Code value of the last redirect we exchanged, to dedupe double delivery. */
+    private var lastHandledCode: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -77,11 +80,22 @@ class CalendarPickerActivity : AppCompatActivity() {
     private fun handleDeepLink(intent: Intent?) {
         val data = intent?.data ?: return
         if (!data.scheme.orEmpty().startsWith("com.googleusercontent.apps")) return
-        // Deep link from the OAuth browser redirect. Only run the exchange
-        // once (the redirect can arrive via onCreate and onNewIntent).
-        if (GoogleAuth.isConnected(this) && GoogleAuth.handleRedirect(this, data)) {
+
+        // Deep link from the OAuth browser redirect. Handle it in both
+        // onCreate (fresh launch) and onNewIntent (existing singleTask
+        // instance) - never gate on isConnected(), which is false right
+        // after a fresh sign-in and would silently drop the code.
+        val code = data.getQueryParameter("code")
+        if (code != null && code == lastHandledCode) return
+        lastHandledCode = code
+
+        val result = GoogleAuth.handleRedirect(this, data)
+        if (result.success) {
             Toast.makeText(this, R.string.google_connected, Toast.LENGTH_SHORT).show()
         }
+        // On failure refreshUi() renders the persisted error message in
+        // the status line instead of failing silently.
+        refreshUi()
     }
 
     private fun startSignIn() {
@@ -119,7 +133,12 @@ class CalendarPickerActivity : AppCompatActivity() {
             btnSignOut.visibility = View.GONE
             calendarsContainer.removeAllViews()
             tvHint.text = getString(R.string.google_hint)
-            setStatus(getString(R.string.google_status_disconnected), R.color.on_surface_variant)
+            val lastError = Prefs.getGoogleLastError(this)
+            if (lastError.isNotBlank()) {
+                setStatus(lastError, R.color.status_error)
+            } else {
+                setStatus(getString(R.string.google_status_disconnected), R.color.on_surface_variant)
+            }
             return
         }
 

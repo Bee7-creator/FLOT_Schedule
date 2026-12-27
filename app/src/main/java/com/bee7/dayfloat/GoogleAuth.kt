@@ -242,7 +242,7 @@ object GoogleAuth {
 
     /**
      * Revokes the refresh token (best effort) and clears every stored
-n     * Google credential, then falls back to the local data source.
+     * Google credential, then falls back to the local data source.
      */
     fun disconnect(context: Context) {
         val refreshToken = Prefs.getGoogleRefreshToken(context)

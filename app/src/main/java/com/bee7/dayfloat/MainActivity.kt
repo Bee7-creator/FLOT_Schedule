@@ -38,7 +38,8 @@ import java.io.StringWriter
  * Connect/Manage button opening [CalendarPickerActivity] (sign-in +
  * calendar picker), a Use Google Calendar switch for the data source and
  * a Choose calendars shortcut. The device provider selector stays fully
- * functional as the offline fallback source.
+ * functional as the offline fallback source. OAuth sign-in failures are
+ * surfaced as red status text in this card instead of failing silently.
  *
  * Every startup path is wrapped in a fail-safe handler: if anything in
  * the normal setup throws, the full stack trace is rendered in a
@@ -233,16 +234,26 @@ class MainActivity : AppCompatActivity() {
         startActivity(Intent(this, CalendarPickerActivity::class.java))
     }
 
-    /** Mirrors the Google sign-in state into the setup card. */
+    /**
+     * Mirrors the Google sign-in state into the setup card. A persisted
+     * sign-in failure (denied grant, state mismatch, HTTP error, ...) is
+     * shown in red instead of the generic "Not signed in" text.
+     */
     private fun refreshGoogleUi() {
         val connected = GoogleAuth.isConnected(this)
-        statusGoogle.text = getString(
-            if (connected) R.string.google_main_status_connected
-            else R.string.google_main_status_disconnected
-        )
-        statusGoogle.setTextColor(
-            getColor(if (connected) R.color.status_ok else R.color.on_surface_variant)
-        )
+        if (connected) {
+            statusGoogle.text = getString(R.string.google_main_status_connected)
+            statusGoogle.setTextColor(getColor(R.color.status_ok))
+        } else {
+            val lastError = Prefs.getGoogleLastError(this)
+            if (lastError.isNotBlank()) {
+                statusGoogle.text = lastError
+                statusGoogle.setTextColor(getColor(R.color.status_error))
+            } else {
+                statusGoogle.text = getString(R.string.google_main_status_disconnected)
+                statusGoogle.setTextColor(getColor(R.color.on_surface_variant))
+            }
+        }
         btnGoogleConnect.text = getString(
             if (connected) R.string.btn_google_manage else R.string.btn_google_connect
         )

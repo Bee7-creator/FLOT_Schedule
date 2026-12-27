@@ -58,6 +58,15 @@
     <string name="google_no_calendars">No calendars found on this account</string>
     <string name="google_error_no_client">Missing Google OAuth client ID. Set DAYFLOAT_GOOGLE_CLIENT_ID in gradle.properties and rebuild.</string>
 
+    <!-- OAuth sign-in failures, shown in the Google cards. They never
+         contain token material - only status codes and canned text. -->
+    <string name="google_err_denied">Sign-in was cancelled or denied by Google (%1$s)</string>
+    <string name="google_err_missing_params">Sign-in redirect was incomplete - please try again</string>
+    <string name="google_err_state_mismatch">Sign-in session expired or invalid - please try again</string>
+    <string name="google_err_scope_missing">Sign-in failed: read-only calendar access was not granted</string>
+    <string name="google_err_incomplete_token">Sign-in failed: incomplete token response from Google</string>
+    <string name="google_err_exchange">Sign-in failed: %1$s</string>
+
     <!-- Google Calendar section on the main setup screen -->
     <string name="google_section_title">Google Calendar</string>
     <string name="google_section_desc">Use the calendars of a signed-in Google account (read-only) as the timeline source. The device calendar provider stays available as an offline fallback.</string>
