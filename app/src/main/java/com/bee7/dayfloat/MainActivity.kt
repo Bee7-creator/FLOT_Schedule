@@ -58,6 +58,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnNotifications: MaterialButton
     private lateinit var switchMaster: MaterialSwitch
     private lateinit var switchAutoTuck: MaterialSwitch
+    private lateinit var btnRefreshCalendars: MaterialButton
+    private lateinit var tvCalendarCount: TextView
     private lateinit var calendarsContainer: LinearLayout
     private lateinit var tvOpacityValue: TextView
     private lateinit var tvWidthValue: TextView
@@ -87,6 +89,8 @@ class MainActivity : AppCompatActivity() {
         btnNotifications = findViewById(R.id.btn_notifications)
         switchMaster = findViewById(R.id.switch_master)
         switchAutoTuck = findViewById(R.id.switch_auto_tuck)
+        btnRefreshCalendars = findViewById(R.id.btn_refresh_calendars)
+        tvCalendarCount = findViewById(R.id.tv_calendar_count)
         calendarsContainer = findViewById(R.id.calendar_list)
         tvOpacityValue = findViewById(R.id.tv_opacity_value)
         tvWidthValue = findViewById(R.id.tv_width_value)
@@ -126,6 +130,19 @@ class MainActivity : AppCompatActivity() {
                 )
             } else {
                 refreshStatuses()
+            }
+        }
+
+        btnRefreshCalendars.setOnClickListener {
+            if (hasCalendarPermission()) {
+                refreshStatuses()
+                loadCalendars()
+            } else {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.READ_CALENDAR),
+                    REQUEST_CALENDAR
+                )
             }
         }
 
@@ -214,6 +231,7 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------
 
     private fun loadCalendars() {
+        tvCalendarCount.text = getString(R.string.calendars_count_checking)
         Thread {
             val calendars = try {
                 CalendarReader.queryCalendars(this)
@@ -234,6 +252,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun showCalendars(calendars: List<CalendarReader.DeviceCalendar>) {
         calendarsContainer.removeAllViews()
+
+        // Raw count straight from CalendarContract.Calendars: the
+        // Refresh button re-runs this query and shows the total.
+        tvCalendarCount.text = if (!hasCalendarPermission()) {
+            getString(R.string.calendars_count_no_permission)
+        } else {
+            resources.getQuantityString(
+                R.plurals.calendars_found,
+                calendars.size,
+                calendars.size
+            )
+        }
+
         if (calendars.isEmpty()) {
             val hint = TextView(this)
             hint.setText(R.string.empty_no_permission)
