@@ -313,7 +313,7 @@
                     android:layout_marginTop="8dp"
                     android:orientation="horizontal">
 
-                    <com.google.android.material.radioButton.MaterialRadioButton
+                    <com.google.android.material.radiobutton.MaterialRadioButton
                         android:id="@+id/rb_small"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
@@ -322,7 +322,7 @@
                         android:textColor="@color/on_surface"
                         android:textSize="14sp" />
 
-                    <com.google.android.material.radioButton.MaterialRadioButton
+                    <com.google.android.material.radiobutton.MaterialRadioButton
                         android:id="@+id/rb_medium"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
@@ -331,7 +331,7 @@
                         android:textColor="@color/on_surface"
                         android:textSize="14sp" />
 
-                    <com.google.android.material.radioButton.MaterialRadioButton
+                    <com.google.android.material.radiobutton.MaterialRadioButton
                         android:id="@+id/rb_large"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
