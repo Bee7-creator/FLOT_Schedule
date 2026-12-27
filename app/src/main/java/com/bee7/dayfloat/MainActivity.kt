@@ -3,31 +3,44 @@ package com.bee7.dayfloat
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Log
 import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
+import java.io.PrintWriter
+import java.io.StringWriter
 
 /**
  * Minimal dark Material setup screen: permission statuses, the master
  * switch for the floating timeline, the size selector and the auto-tuck
  * toggle. Everything persists in SharedPreferences via [Prefs].
+ *
+ * Every startup path is wrapped in a fail-safe handler: if anything in
+ * the normal setup throws, the full stack trace is rendered in a
+ * scrollable monospace TextView instead of crashing silently. This way
+ * the app always shows its state on screen, never a bare crash dialog.
  */
 class MainActivity : AppCompatActivity() {
 
     companion object {
+        private const val TAG = "DayFloat"
         private const val REQUEST_CALENDAR = 101
         private const val REQUEST_NOTIFICATIONS = 102
     }
 
     private var suppressSwitchCallback = false
+    private var uiReady = false
 
     private lateinit var statusOverlay: TextView
     private lateinit var statusCalendar: TextView
@@ -40,8 +53,17 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
+        try {
+            setContentView(R.layout.activity_main)
+            setupUi()
+            uiReady = true
+        } catch (t: Throwable) {
+            Log.e(TAG, "Startup failed", t)
+            showFatalError(t)
+        }
+    }
 
+    private fun setupUi() {
         statusOverlay = findViewById(R.id.status_overlay)
         statusCalendar = findViewById(R.id.status_calendar)
         statusNotifications = findViewById(R.id.status_notifications)
@@ -114,10 +136,16 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        refreshStatuses()
-        suppressSwitchCallback = true
-        switchMaster.isChecked = OverlayService.isRunning
-        suppressSwitchCallback = false
+        if (!uiReady) return
+        try {
+            refreshStatuses()
+            suppressSwitchCallback = true
+            switchMaster.isChecked = OverlayService.isRunning
+            suppressSwitchCallback = false
+        } catch (t: Throwable) {
+            Log.e(TAG, "Resume failed", t)
+            showFatalError(t)
+        }
     }
 
     override fun onRequestPermissionsResult(
@@ -126,7 +154,13 @@ class MainActivity : AppCompatActivity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        refreshStatuses()
+        if (!uiReady) return
+        try {
+            refreshStatuses()
+        } catch (t: Throwable) {
+            Log.e(TAG, "Permission result handling failed", t)
+            showFatalError(t)
+        }
     }
 
     private fun hasCalendarPermission(): Boolean =
@@ -187,6 +221,43 @@ class MainActivity : AppCompatActivity() {
                 Intent(this, OverlayService::class.java)
                     .setAction(OverlayService.ACTION_REFRESH_PREFS)
             )
+        }
+    }
+
+    /**
+     * Renders the failing exception in a plain scrollable monospace view.
+     * Uses only framework widgets (ScrollView + TextView) with hard-coded
+     * colors so this path works even when the app theme or the Material
+     * widget classes themselves are what failed to load.
+     */
+    private fun showFatalError(t: Throwable) {
+        try {
+            val sw = StringWriter()
+            sw.write("DayFloat startup error\n\n")
+            sw.write("Device: ${Build.MANUFACTURER} ${Build.MODEL}\n")
+            sw.write("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n")
+            sw.write("App: versionName ${appInfo.let { packageManager.getPackageInfo(packageName, 0).versionName }}\n\n")
+            sw.write(t.toString())
+            sw.write("\n\n")
+            val pw = PrintWriter(sw)
+            t.printStackTrace(pw)
+            pw.flush()
+
+            val text = TextView(this)
+            text.text = sw.toString()
+            text.typeface = Typeface.MONOSPACE
+            text.textSize = 12f
+            text.setTextColor(Color.parseColor("#E8EAED"))
+            text.setPadding(40, 40, 40, 40)
+            text.setTextIsSelectable(true)
+
+            val scroll = ScrollView(this)
+            scroll.setBackgroundColor(Color.parseColor("#0F1114"))
+            scroll.addView(text)
+
+            setContentView(scroll)
+        } catch (render: Throwable) {
+            Log.e(TAG, "Could not render error screen", render)
         }
     }
 }
