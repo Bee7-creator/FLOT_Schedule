@@ -110,8 +110,10 @@ class TimelineOverlayView(context: Context) : View(context) {
 
     private val rect = RectF()
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    // ViewConfiguration.getScaledMaximumFlingVelocity() is an int; the
+    // VelocityTracker API wants a Float, so convert once up front.
     private val maxFlingVelocity =
-        ViewConfiguration.get(context).scaledMaximumFlingVelocity
+        ViewConfiguration.get(context).scaledMaximumFlingVelocity.toFloat()
     private val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
 
     private enum class TouchRegion { HEADER, PIN_STRIP, TIMELINE }
@@ -737,7 +739,7 @@ class TimelineOverlayView(context: Context) : View(context) {
                     (abs(event.x - downX) > touchSlop || abs(event.y - downY) > touchSlop)
                 ) {
                     touchDecided = true
-                    cancelLongPress()
+                    cancelLongPressTimer()
                     when (touchRegion) {
                         TouchRegion.HEADER -> {
                             // Only the header bar moves the floating window.
@@ -810,7 +812,7 @@ class TimelineOverlayView(context: Context) : View(context) {
     }
 
     private fun endTouch() {
-        cancelLongPress()
+        cancelLongPressTimer()
         velocityTracker?.recycle()
         velocityTracker = null
         isWindowDrag = false
@@ -818,7 +820,7 @@ class TimelineOverlayView(context: Context) : View(context) {
     }
 
     private fun scheduleLongPress() {
-        cancelLongPress()
+        cancelLongPressTimer()
         val r = Runnable {
             longPressRunnable = null
             if (longPressFired || touchDecided || isWindowDrag || isTimelineScroll) return@Runnable
@@ -831,7 +833,9 @@ class TimelineOverlayView(context: Context) : View(context) {
         postDelayed(r, longPressTimeout)
     }
 
-    private fun cancelLongPress() {
+    // Named ...Timer because View already declares a final
+    // cancelLongPress(); a private helper must not hide it.
+    private fun cancelLongPressTimer() {
         longPressRunnable?.let { removeCallbacks(it) }
         longPressRunnable = null
     }
