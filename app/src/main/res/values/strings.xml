@@ -47,6 +47,7 @@
     <string name="google_picker_title">Google Calendar</string>
     <string name="google_status_connected">Connected</string>
     <string name="google_status_disconnected">Not connected</string>
+    <string name="google_status_signing_in">Signing in...</string>
     <string name="google_status_loading">Loading calendars...</string>
     <string name="google_status_error">Could not load calendars - check your connection</string>
     <string name="google_sign_in">Sign in with Google</string>

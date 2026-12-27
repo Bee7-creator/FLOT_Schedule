@@ -23,11 +23,13 @@ import com.google.android.material.button.MaterialButton
  *    at the PKCE authorization URL from [GoogleAuth]; the redirect lands
  *    back here through the com.googleusercontent.apps deep-link intent
  *    filter (handled in BOTH onCreate and onNewIntent, singleTask), the
- *    code is exchanged for tokens and the calendar list loads immediately.
+ *    code is exchanged for tokens OFF the main thread (NetworkOnMainThread
+ *    protection) and the calendar list loads immediately.
  *  - Connected: every calendar from users/me/calendarList is shown with
  *    its color dot and a checkbox; the selection persists in [Prefs] and
  *    drives the overlay's Google data source. Disconnect revokes the
- *    token and falls back to the local data source.
+ *    token (also off the main thread) and falls back to the local data
+ *    source.
  */
 class CalendarPickerActivity : AppCompatActivity() {
 
@@ -58,9 +60,15 @@ class CalendarPickerActivity : AppCompatActivity() {
 
         btnSignIn.setOnClickListener { startSignIn() }
         btnSignOut.setOnClickListener {
-            GoogleAuth.disconnect(this)
+            // Optimistic feedback; the revoke POST runs off the main thread.
             Toast.makeText(this, R.string.google_disconnected, Toast.LENGTH_SHORT).show()
-            refreshUi()
+            Thread {
+                GoogleAuth.disconnect(this)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    refreshUi()
+                }
+            }.start()
         }
 
         handleDeepLink(intent)
@@ -89,13 +97,23 @@ class CalendarPickerActivity : AppCompatActivity() {
         if (code != null && code == lastHandledCode) return
         lastHandledCode = code
 
-        val result = GoogleAuth.handleRedirect(this, data)
-        if (result.success) {
-            Toast.makeText(this, R.string.google_connected, Toast.LENGTH_SHORT).show()
-        }
-        // On failure refreshUi() renders the persisted error message in
-        // the status line instead of failing silently.
-        refreshUi()
+        // The code exchange POSTs to oauth2.googleapis.com/token: network
+        // I/O must run off the main thread or Android throws
+        // NetworkOnMainThreadException (which surfaced here as
+        // "Sign-in failed: NetworkOnMainThreadException").
+        setStatus(getString(R.string.google_status_signing_in), R.color.on_surface_variant)
+        Thread {
+            val result = GoogleAuth.handleRedirect(this, data)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (result.success) {
+                    Toast.makeText(this, R.string.google_connected, Toast.LENGTH_SHORT).show()
+                }
+                // On failure refreshUi() renders the persisted error
+                // message in the status line instead of failing silently.
+                refreshUi()
+            }
+        }.start()
     }
 
     private fun startSignIn() {
