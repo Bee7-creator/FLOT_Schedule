@@ -9,8 +9,14 @@ import android.provider.CalendarContract
 import java.util.Calendar
 
 /**
- * Reads today's calendar events through [CalendarContract.Instances], so
- * recurring events are expanded into concrete occurrences for the day.
+ * Reads calendars and events entirely from the local device calendar
+ * provider: no network access, no account login, no Google API.
+ *
+ * [queryCalendars] lists every calendar synced on the device (primary,
+ * secondary, subscribed - nothing is filtered by IS_PRIMARY), and
+ * [queryTodayEvents] expands [CalendarContract.Instances] into concrete
+ * occurrences for the day, optionally restricted to the calendars the
+ * user selected.
  */
 object CalendarReader {
 
@@ -26,6 +32,14 @@ object CalendarReader {
         val color: Int,
         val begin: Long,
         val end: Long
+    )
+
+    /** A calendar synced on this device, for the settings-screen picker. */
+    data class DeviceCalendar(
+        val id: Long,
+        val displayName: String,
+        val accountName: String,
+        val color: Int
     )
 
     fun hasCalendarPermission(context: Context): Boolean =
@@ -50,17 +64,76 @@ object CalendarReader {
     }
 
     /**
-     * Queries every occurrence overlapping [dayStartMillis, dayEndMillis).
-     * Returns an empty list when permission is missing or the provider is
-     * unavailable; never throws.
+     * Lists every calendar available locally on the device. Returns an
+     * empty list when permission is missing or the provider is
+     * unavailable; never throws. Deliberately does NOT filter by
+     * IS_PRIMARY so secondary and synced calendars on tablets appear.
+     */
+    fun queryCalendars(context: Context): List<DeviceCalendar> {
+        val calendars = ArrayList<DeviceCalendar>()
+        if (!hasCalendarPermission(context)) return calendars
+
+        val projection = arrayOf(
+            CalendarContract.Calendars._ID,
+            CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+            CalendarContract.Calendars.ACCOUNT_NAME,
+            CalendarContract.Calendars.CALENDAR_COLOR
+        )
+
+        val cursor: Cursor? = try {
+            context.contentResolver.query(
+                CalendarContract.Calendars.CONTENT_URI,
+                projection,
+                null,
+                null,
+                CalendarContract.Calendars.CALENDAR_DISPLAY_NAME + " ASC"
+            )
+        } catch (t: Throwable) {
+            null
+        }
+
+        cursor?.use { c ->
+            val idIdx = c.getColumnIndex(CalendarContract.Calendars._ID)
+            val nameIdx = c.getColumnIndex(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME)
+            val accountIdx = c.getColumnIndex(CalendarContract.Calendars.ACCOUNT_NAME)
+            val colorIdx = c.getColumnIndex(CalendarContract.Calendars.CALENDAR_COLOR)
+
+            while (c.moveToNext()) {
+                if (idIdx < 0) continue
+                val id = c.getLong(idIdx)
+                val name = if (nameIdx >= 0) c.getString(nameIdx) ?: "" else ""
+                val account = if (accountIdx >= 0) c.getString(accountIdx) ?: "" else ""
+                val color = if (colorIdx >= 0) c.getInt(colorIdx) else 0
+                calendars.add(
+                    DeviceCalendar(
+                        id = id,
+                        displayName = name.ifBlank { "Calendar $id" },
+                        accountName = account,
+                        color = color
+                    )
+                )
+            }
+        }
+        return calendars
+    }
+
+    /**
+     * Queries every occurrence overlapping [dayStartMillis, dayEndMillis),
+     * restricted to [selectedCalendarIds] when that set is non-null. An
+     * empty non-null set means the user unchecked every calendar, so no
+     * events are returned. Returns an empty list when permission is
+     * missing or the provider is unavailable; never throws.
      */
     fun queryTodayEvents(
         context: Context,
         dayStartMillis: Long,
-        dayEndMillis: Long
+        dayEndMillis: Long,
+        selectedCalendarIds: Set<String>? = null
     ): List<DayEvent> {
         val events = ArrayList<DayEvent>()
         if (!hasCalendarPermission(context)) return events
+
+        if (selectedCalendarIds != null && selectedCalendarIds.isEmpty()) return events
 
         val rangeUri = CalendarContract.Instances.CONTENT_URI.buildUpon()
         ContentUris.appendId(rangeUri, dayStartMillis)
@@ -71,15 +144,26 @@ object CalendarReader {
             CalendarContract.Instances.BEGIN,
             CalendarContract.Instances.END,
             CalendarContract.Instances.DISPLAY_COLOR,
-            CalendarContract.Instances.CALENDAR_COLOR
+            CalendarContract.Instances.CALENDAR_COLOR,
+            CalendarContract.Instances.CALENDAR_ID
         )
+
+        var selection: String? = null
+        var selectionArgs: Array<String>? = null
+        if (selectedCalendarIds != null) {
+            val ids = selectedCalendarIds.mapNotNull { it.toLongOrNull() }
+            if (ids.isEmpty()) return events
+            val placeholders = ids.joinToString(",") { "?" }
+            selection = "(" + CalendarContract.Instances.CALENDAR_ID + " IN (" + placeholders + "))"
+            selectionArgs = ids.map { it.toString() }.toTypedArray()
+        }
 
         val cursor: Cursor? = try {
             context.contentResolver.query(
                 rangeUri.build(),
                 projection,
-                null,
-                null,
+                selection,
+                selectionArgs,
                 CalendarContract.Instances.BEGIN + " ASC"
             )
         } catch (t: Throwable) {
