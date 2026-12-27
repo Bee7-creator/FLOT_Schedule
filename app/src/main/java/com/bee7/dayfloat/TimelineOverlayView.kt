@@ -23,15 +23,19 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Custom Canvas view rendering the Google Calendar-style Day View.
  *
- * MINI mode draws a dark rounded card with a vertical 24-hour timeline,
- * rounded color-coded event blocks and a crisp white now-line (with a dot
- * on the left) that auto-centers on the current time. BUBBLE mode draws a
- * compact 48 dp rounded-square icon. The now-line is refreshed every 60
- * seconds by an internal tick.
+ * MINI mode draws a translucent dark rounded card with a vertical
+ * 24-hour timeline: rounded color-coded event blocks spanning the full
+ * card width (no left hour gutter), subtle horizontal hour gridlines and
+ * a crisp white now-line ("12:05" on the left, "10m left" on the right)
+ * that auto-centers on the current time. Title text color adapts to the
+ * luminance of each event block color. BUBBLE mode draws a compact 48 dp
+ * rounded-square icon. The view is refreshed every 60 seconds by an
+ * internal tick.
  */
 class TimelineOverlayView(context: Context) : View(context) {
 
@@ -49,6 +53,11 @@ class TimelineOverlayView(context: Context) : View(context) {
         private const val MILLIS_PER_HOUR = 3_600_000L
         private const val VISIBLE_HOURS = 4.0f
         private val DEFAULT_EVENT_COLOR = Color.rgb(138, 180, 248)
+        private val CARD_BACKGROUND = Color.parseColor("#121418")
+        private val CARD_BORDER = Color.parseColor("#33FFFFFF")
+        private val TEXT_ON_BRIGHT = Color.parseColor("#121212")
+        private val TEXT_ON_DARK = Color.WHITE
+        private const val LUMINANCE_THRESHOLD = 0.5
     }
 
     var mode = Mode.MINI
@@ -76,20 +85,17 @@ class TimelineOverlayView(context: Context) : View(context) {
     }
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#1F2228")
+        color = CARD_BACKGROUND
+        alpha = (255f * 0.6f).roundToInt().coerceIn(0, 255)
     }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = Color.parseColor("#3A3E46")
+        color = CARD_BORDER
         strokeWidth = dp(1f)
     }
     private val hourLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#33373E")
         strokeWidth = dp(1f)
-    }
-    private val hourLabelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#9AA0A6")
-        textSize = sp(10f)
     }
     private val eventFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val eventStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -97,7 +103,7 @@ class TimelineOverlayView(context: Context) : View(context) {
         strokeWidth = dp(1f)
     }
     private val eventTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+        color = TEXT_ON_DARK
         textSize = sp(11f)
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         setShadowLayer(dp(2f), 0f, 0f, Color.argb(150, 0, 0, 0))
@@ -148,6 +154,17 @@ class TimelineOverlayView(context: Context) : View(context) {
         mode = newMode
         currentRadius = if (mode == Mode.MINI) dp(18f) else dp(16f)
         invalidateOutline()
+        invalidate()
+    }
+
+    /**
+     * Applies the user-selected background opacity (20..100 percent).
+     * Event blocks, titles and the now-line stay fully opaque so they
+     * remain crisp and legible on top of the translucent card.
+     */
+    fun applyBackgroundOpacity(opacityPercent: Int) {
+        val alpha = (255f * opacityPercent.coerceIn(20, 100) / 100f).roundToInt()
+        bgPaint.alpha = alpha
         invalidate()
     }
 
@@ -205,11 +222,12 @@ class TimelineOverlayView(context: Context) : View(context) {
 
         fun y(millis: Long): Float = height / 2f + (millis - center) * pxPerMillis
 
-        val gutter = dp(34f)
-        val contentLeft = gutter
-        val contentRight = width - dp(10f)
+        // No left hour gutter: event blocks span the full card width with
+        // an 8 dp horizontal inner padding on both sides.
+        val contentLeft = dp(8f)
+        val contentRight = width - dp(8f)
 
-        // Subtle hour lines + labels.
+        // Subtle horizontal hour gridlines (no hour number labels).
         val firstVisibleMillis = center - halfSpan
         val rawStartHour = ((firstVisibleMillis - dayStart) / MILLIS_PER_HOUR).toInt()
         val startHour = rawStartHour.coerceIn(0, 24)
@@ -218,18 +236,11 @@ class TimelineOverlayView(context: Context) : View(context) {
             val lineY = y(millis)
             if (lineY < dp(-12f)) continue
             if (lineY > height + dp(12f)) break
-            if (h < 24) {
-                canvas.drawLine(contentLeft, lineY, contentRight, lineY, hourLinePaint)
-            }
-            canvas.drawText(
-                String.format(Locale.US, "%02d", h % 24),
-                dp(4f),
-                lineY + sp(3.5f),
-                hourLabelPaint
-            )
+            canvas.drawLine(contentLeft, lineY, contentRight, lineY, hourLinePaint)
         }
 
-        // Rounded, color-coded event blocks.
+        // Rounded, color-coded event blocks with a crisp 3 dp gap between
+        // back-to-back events (1.5 dp inset on top and bottom each).
         var runningEvent: CalendarReader.DayEvent? = null
         for (event in events) {
             val beginClamped = max(event.begin, dayStart)
@@ -240,8 +251,8 @@ class TimelineOverlayView(context: Context) : View(context) {
             val bottom = y(endClamped)
             if (bottom < dp(4f) || top > height - dp(4f)) continue
 
-            val blockTop = max(top, dp(8f))
-            val blockBottom = min(bottom, height - dp(8f))
+            val blockTop = max(top, dp(8f)) + dp(1.5f)
+            val blockBottom = min(bottom, height - dp(8f)) - dp(1.5f)
             if (blockBottom - blockTop < dp(3f)) continue
 
             val blockColor = adjustedColor(event.color)
@@ -250,32 +261,44 @@ class TimelineOverlayView(context: Context) : View(context) {
             eventStrokePaint.color = blockColor
             eventStrokePaint.alpha = 140
 
-            rect.set(contentLeft + dp(4f), blockTop, contentRight, blockBottom)
-            canvas.drawRoundRect(rect, dp(9f), dp(9f), eventFillPaint)
-            canvas.drawRoundRect(rect, dp(9f), dp(9f), eventStrokePaint)
+            rect.set(contentLeft, blockTop, contentRight, blockBottom)
+            canvas.drawRoundRect(rect, dp(7f), dp(7f), eventFillPaint)
+            canvas.drawRoundRect(rect, dp(7f), dp(7f), eventStrokePaint)
 
-            // Tiny title text only when the block height allows it.
+            // Tiny title text only when the block height allows it, in a
+            // color chosen from the block's luminance so it is readable
+            // on both bright (yellow, light blue) and dark blocks.
             if (blockBottom - blockTop >= dp(16f)) {
-                val avail = rect.width() - dp(14f)
+                val avail = rect.width() - dp(12f)
                 if (avail > sp(12f)) {
+                    val darkText = ColorUtils.calculateLuminance(blockColor) > LUMINANCE_THRESHOLD
+                    eventTitlePaint.color = if (darkText) TEXT_ON_BRIGHT else TEXT_ON_DARK
+                    if (darkText) {
+                        eventTitlePaint.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+                    } else {
+                        eventTitlePaint.setShadowLayer(dp(2f), 0f, 0f, Color.argb(150, 0, 0, 0))
+                    }
                     val title = TextUtils.ellipsize(
                         event.title,
                         eventTitlePaint,
                         avail,
                         TextUtils.TruncateAt.END
                     ).toString()
-                    canvas.drawText(title, rect.left + dp(7f), blockTop + dp(13f), eventTitlePaint)
+                    canvas.drawText(title, rect.left + dp(6f), blockTop + dp(13f), eventTitlePaint)
                 }
             }
 
             if (event.begin <= now && event.end > now) runningEvent = event
         }
 
+        // Empty state near the top of the card so the now-line never
+        // cuts through the text.
         if (events.isEmpty() && emptyMessage.isNotEmpty()) {
-            canvas.drawText(emptyMessage, width / 2f, height / 2f, emptyPaint)
+            canvas.drawText(emptyMessage, width / 2f, dp(30f), emptyPaint)
         }
 
-        // Crisp white now-line with a small dot on the left.
+        // Crisp white now-line with a small dot on the left, clock time
+        // above the line on the left and remaining minutes on the right.
         val nowY = y(now)
         val lineStart = dp(9f)
         val lineEnd = width - dp(10f)
