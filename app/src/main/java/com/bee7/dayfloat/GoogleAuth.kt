@@ -216,7 +216,9 @@ object GoogleAuth {
         val refreshToken = Prefs.getGoogleRefreshToken(context)
         if (refreshToken.isNotBlank()) {
             try {
-                postForm(REVOKE_ENDPOINT, mapOf("token" to refreshToken)).close()
+                // Fire-and-forget revoke; the connection is fully drained and
+                // disconnected inside postForm, so nothing to close here.
+                postForm(REVOKE_ENDPOINT, mapOf("token" to refreshToken))
             } catch (t: Throwable) {
                 Log.w(TAG, "Token revoke failed (ignoring)", t)
             }
