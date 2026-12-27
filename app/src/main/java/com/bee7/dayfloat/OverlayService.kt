@@ -1,0 +1,621 @@
+package com.bee7.dayfloat
+
+import android.animation.ValueAnimator
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/**
+ * Foreground service (specialUse) that owns the floating overlay window.
+ *
+ * State machine:
+ *  - MINI:   compact timeline card, snaps to any of the 4 corners.
+ *  - BUBBLE: 48 dp icon shown after dragging the card to a screen edge.
+ *  - TUCKED: bubble pushed halfway off-screen at 55% opacity after 3 s of
+ *            inactivity (or when pushed against the edge); tap or pull
+ *            inward to expand back to MINI.
+ *
+ * The window is a pure TYPE_APPLICATION_OVERLAY: no Activity and no
+ * Picture-in-Picture is ever launched for the floating view.
+ */
+class OverlayService : Service() {
+
+    private enum class OverlayState { MINI, BUBBLE, TUCKED }
+
+    private var windowManager: WindowManager? = null
+    private var overlayView: TimelineOverlayView? = null
+    private var layoutParams: WindowManager.LayoutParams? = null
+    private var overlayState = OverlayState.MINI
+    private var currentCorner = CORNER_TOP_LEFT
+    private var tuckedOnLeft = true
+    private var statusBarInset = 0
+    private var navigationBarInset = 0
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var tuckRunnable: Runnable? = null
+    private var tickRunnable: Runnable? = null
+    private var positionAnimator: ValueAnimator? = null
+
+    private var dragLastX = 0f
+    private var dragLastY = 0f
+    private var dragAccumulatedInward = 0f
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        isRunning = true
+        ensureNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action
+        if (action == ACTION_STOP) {
+            teardown()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        startForeground(NOTIFICATION_ID, buildNotification())
+        if (!Settings.canDrawOverlays(this)) {
+            teardown()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (overlayView == null) {
+            showOverlay()
+        } else if (action == ACTION_REFRESH_PREFS) {
+            refreshForPrefsChange()
+        }
+        return START_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        mainHandler.post {
+            if (overlayView == null) return@post
+            recomputeInsets()
+            reapplyCurrentPosition()
+        }
+    }
+
+    override fun onDestroy() {
+        teardown()
+        isRunning = false
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------
+    // Overlay lifecycle
+    // ------------------------------------------------------------------
+
+    private fun showOverlay() {
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        windowManager = wm
+
+        val view = TimelineOverlayView(this)
+        view.setListener(object : TimelineOverlayView.TouchListener {
+            override fun onSingleTap() {
+                handleTap()
+            }
+
+            override fun onDragStart(rawX: Float, rawY: Float) {
+                handleDragStart(rawX, rawY)
+            }
+
+            override fun onDragMove(rawX: Float, rawY: Float) {
+                handleDragMove(rawX, rawY)
+            }
+
+            override fun onDragEnd(rawX: Float, rawY: Float) {
+                handleDragEnd()
+            }
+        })
+        view.setEmptyMessage(
+            if (CalendarReader.hasCalendarPermission(this)) getString(R.string.empty_no_events)
+            else getString(R.string.empty_no_permission)
+        )
+
+        val params = WindowManager.LayoutParams(
+            miniWidthPx(),
+            miniHeightPx(),
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        params.gravity = Gravity.TOP or Gravity.START
+        currentCorner = Prefs.getCorner(this).coerceIn(0, 3)
+        overlayState = OverlayState.MINI
+
+        val bounds = currentBounds()
+        val pos = cornerPosition(bounds, currentCorner, params.width, params.height)
+        params.x = pos.first
+        params.y = pos.second
+
+        overlayView = view
+        layoutParams = params
+        try {
+            wm.addView(view, params)
+        } catch (t: Throwable) {
+            overlayView = null
+            layoutParams = null
+            stopSelf()
+            return
+        }
+        view.post {
+            recomputeInsets()
+            reapplyCurrentPosition()
+        }
+        refreshEvents()
+        scheduleTick()
+    }
+
+    private fun teardown() {
+        cancelTuckTimer()
+        tickRunnable?.let { mainHandler.removeCallbacks(it) }
+        tickRunnable = null
+        positionAnimator?.cancel()
+        positionAnimator = null
+        val view = overlayView
+        overlayView = null
+        layoutParams = null
+        if (view != null) {
+            try {
+                windowManager?.removeView(view)
+            } catch (t: Throwable) {
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Events + periodic refresh
+    // ------------------------------------------------------------------
+
+    private fun refreshEvents() {
+        val view = overlayView ?: return
+        val startMillis = CalendarReader.startOfDay(System.currentTimeMillis())
+        val endMillis = CalendarReader.endOfDay(startMillis)
+        Thread {
+            val list = try {
+                CalendarReader.queryTodayEvents(this, startMillis, endMillis)
+            } catch (t: Throwable) {
+                emptyList()
+            }
+            mainHandler.post { view.setEvents(list) }
+        }.start()
+    }
+
+    private fun scheduleTick() {
+        tickRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = object : Runnable {
+            override fun run() {
+                if (!Settings.canDrawOverlays(this@OverlayService)) {
+                    teardown()
+                    stopSelf()
+                    return
+                }
+                refreshEvents()
+                mainHandler.postDelayed(this, TICK_MS)
+            }
+        }
+        tickRunnable = r
+        mainHandler.postDelayed(r, TICK_MS)
+    }
+
+    private fun refreshForPrefsChange() {
+        val view = overlayView ?: return
+        val lp = layoutParams ?: return
+        if (!Prefs.isAutoTuck(this) && overlayState == OverlayState.TUCKED) {
+            overlayState = OverlayState.BUBBLE
+            view.animate().alpha(1f).setDuration(150L).start()
+        }
+        when (overlayState) {
+            OverlayState.MINI -> {
+                lp.width = miniWidthPx()
+                lp.height = miniHeightPx()
+                snapToNearestCorner(true)
+            }
+            OverlayState.BUBBLE -> snapBubbleToEdge(true)
+            OverlayState.TUCKED -> applyTucked(true)
+        }
+        refreshEvents()
+    }
+
+    // ------------------------------------------------------------------
+    // Touch handling: drag, snap, collapse, tuck, expand
+    // ------------------------------------------------------------------
+
+    private fun handleTap() {
+        cancelTuckTimer()
+        when (overlayState) {
+            OverlayState.MINI -> Unit
+            OverlayState.BUBBLE, OverlayState.TUCKED -> expandToMini(true)
+        }
+    }
+
+    private fun handleDragStart(rawX: Float, rawY: Float) {
+        positionAnimator?.cancel()
+        cancelTuckTimer()
+        dragLastX = rawX
+        dragLastY = rawY
+        dragAccumulatedInward = 0f
+    }
+
+    private fun handleDragMove(rawX: Float, rawY: Float) {
+        val lp = layoutParams ?: return
+        val bounds = currentBounds()
+        val dx = rawX - dragLastX
+        val dy = rawY - dragLastY
+        dragLastX = rawX
+        dragLastY = rawY
+
+        when (overlayState) {
+            OverlayState.MINI -> {
+                lp.x += dx.roundToInt()
+                lp.y += dy.roundToInt()
+                clampInside(bounds, lp)
+                updateWindow()
+                val leftReached = lp.x <= edgeSnapPx()
+                val rightReached = lp.x + lp.width >= bounds.right - edgeSnapPx()
+                if (leftReached || rightReached) {
+                    collapseToBubble(leftReached)
+                }
+            }
+            OverlayState.BUBBLE -> {
+                lp.x += dx.roundToInt()
+                lp.y += dy.roundToInt()
+                clampInside(bounds, lp)
+                updateWindow()
+                if (Prefs.isAutoTuck(this)) {
+                    val pushedLeft = lp.x <= edgeSnapPx()
+                    val pushedRight = lp.x + lp.width >= bounds.right - edgeSnapPx()
+                    if (pushedLeft || pushedRight) {
+                        tuckedOnLeft = pushedLeft
+                        startTucked(true)
+                    }
+                }
+            }
+            OverlayState.TUCKED -> {
+                // Pull toward the screen center expands back to the card.
+                val inward = if (tuckedOnLeft) dx else -dx
+                dragAccumulatedInward += inward
+                if (dragAccumulatedInward > dp(56f)) {
+                    expandToMini(true)
+                    return
+                }
+                lp.y += dy.roundToInt()
+                clampVertical(bounds, lp)
+                updateWindow()
+            }
+        }
+    }
+
+    private fun handleDragEnd() {
+        when (overlayState) {
+            OverlayState.MINI -> snapToNearestCorner(true)
+            OverlayState.BUBBLE -> snapBubbleToEdge(true)
+            OverlayState.TUCKED -> Unit
+        }
+    }
+
+    private fun snapToNearestCorner(animate: Boolean) {
+        val lp = layoutParams ?: return
+        val bounds = currentBounds()
+        val centerX = lp.x + lp.width / 2
+        val centerY = lp.y + lp.height / 2
+        currentCorner = when {
+            centerX < bounds.centerX() && centerY < bounds.centerY() -> CORNER_TOP_LEFT
+            centerX >= bounds.centerX() && centerY < bounds.centerY() -> CORNER_TOP_RIGHT
+            centerX < bounds.centerX() && centerY >= bounds.centerY() -> CORNER_BOTTOM_LEFT
+            else -> CORNER_BOTTOM_RIGHT
+        }
+        Prefs.setCorner(this, currentCorner)
+        val pos = cornerPosition(bounds, currentCorner, lp.width, lp.height)
+        moveWindowTo(pos.first, pos.second, animate)
+    }
+
+    private fun collapseToBubble(leftSide: Boolean) {
+        val view = overlayView ?: return
+        val lp = layoutParams ?: return
+        val bounds = currentBounds()
+        overlayState = OverlayState.BUBBLE
+        view.setMode(TimelineOverlayView.Mode.BUBBLE)
+        view.animate().alpha(1f).setDuration(120L).start()
+        val oldCenterY = lp.y + lp.height / 2
+        lp.width = bubbleSizePx()
+        lp.height = bubbleSizePx()
+        lp.y = max(oldCenterY - lp.height / 2, statusBarInset + dp(4f).roundToInt())
+        lp.x = if (leftSide) dp(6f).roundToInt()
+        else bounds.right - lp.width - dp(6f).roundToInt()
+        view.invalidateOutline()
+        updateWindow()
+        scheduleTuckTimer()
+    }
+
+    private fun snapBubbleToEdge(animate: Boolean) {
+        val lp = layoutParams ?: return
+        val bounds = currentBounds()
+        tuckedOnLeft = (lp.x + lp.width / 2) < bounds.centerX()
+        clampVertical(bounds, lp)
+        val targetX = if (tuckedOnLeft) dp(6f).roundToInt()
+        else bounds.right - lp.width - dp(6f).roundToInt()
+        moveWindowTo(targetX, lp.y, animate)
+        scheduleTuckTimer()
+    }
+
+    private fun scheduleTuckTimer() {
+        cancelTuckTimer()
+        if (!Prefs.isAutoTuck(this)) return
+        if (overlayState != OverlayState.BUBBLE) return
+        val r = Runnable {
+            tuckRunnable = null
+            if (overlayView?.isUserDragging == true) {
+                scheduleTuckTimer()
+                return@Runnable
+            }
+            tuckBubble()
+        }
+        tuckRunnable = r
+        mainHandler.postDelayed(r, TUCK_DELAY_MS)
+    }
+
+    private fun cancelTuckTimer() {
+        tuckRunnable?.let { mainHandler.removeCallbacks(it) }
+        tuckRunnable = null
+    }
+
+    private fun tuckBubble() {
+        val lp = layoutParams ?: return
+        if (overlayState != OverlayState.BUBBLE) return
+        val bounds = currentBounds()
+        tuckedOnLeft = (lp.x + lp.width / 2) < bounds.centerX()
+        startTucked(true)
+    }
+
+    private fun startTucked(animate: Boolean) {
+        overlayState = OverlayState.TUCKED
+        applyTucked(animate)
+    }
+
+    private fun applyTucked(animate: Boolean) {
+        val view = overlayView ?: return
+        val lp = layoutParams ?: return
+        val bounds = currentBounds()
+        clampVertical(bounds, lp)
+        val half = lp.width / 2
+        val targetX = if (tuckedOnLeft) -half else bounds.right - half
+        view.animate().alpha(0.55f).setDuration(if (animate) 180L else 0L).start()
+        moveWindowTo(targetX, lp.y, animate)
+    }
+
+    private fun expandToMini(animate: Boolean) {
+        cancelTuckTimer()
+        val view = overlayView ?: return
+        val lp = layoutParams ?: return
+        val bounds = currentBounds()
+        val visibleCenterX: Int = when (overlayState) {
+            OverlayState.TUCKED ->
+                if (tuckedOnLeft) dp(8f).roundToInt()
+                else bounds.right - dp(8f).roundToInt()
+            else -> lp.x + lp.width / 2
+        }
+        overlayState = OverlayState.MINI
+        view.setMode(TimelineOverlayView.Mode.MINI)
+        view.animate().alpha(1f).setDuration(150L).start()
+        lp.width = miniWidthPx()
+        lp.height = miniHeightPx()
+        currentCorner = if (visibleCenterX < bounds.centerX()) {
+            if (lp.y + lp.height / 2 < bounds.centerY()) CORNER_TOP_LEFT else CORNER_BOTTOM_LEFT
+        } else {
+            if (lp.y + lp.height / 2 < bounds.centerY()) CORNER_TOP_RIGHT
+            else CORNER_BOTTOM_RIGHT
+        }
+        Prefs.setCorner(this, currentCorner)
+        val pos = cornerPosition(bounds, currentCorner, lp.width, lp.height)
+        view.invalidateOutline()
+        moveWindowTo(pos.first, pos.second, animate)
+    }
+
+    private fun reapplyCurrentPosition() {
+        when (overlayState) {
+            OverlayState.MINI -> snapToNearestCorner(true)
+            OverlayState.BUBBLE -> snapBubbleToEdge(false)
+            OverlayState.TUCKED -> applyTucked(false)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Window positioning helpers
+    // ------------------------------------------------------------------
+
+    private fun moveWindowTo(targetX: Int, targetY: Int, animate: Boolean) {
+        val lp = layoutParams ?: return
+        positionAnimator?.cancel()
+        positionAnimator = null
+        if (!animate) {
+            lp.x = targetX
+            lp.y = targetY
+            updateWindow()
+            return
+        }
+        val startX = lp.x
+        val startY = lp.y
+        positionAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 220L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                val t = anim.animatedValue as Float
+                lp.x = (startX + (targetX - startX) * t).roundToInt()
+                lp.y = (startY + (targetY - startY) * t).roundToInt()
+                updateWindow()
+            }
+            start()
+        }
+    }
+
+    private fun updateWindow() {
+        val view = overlayView ?: return
+        val lp = layoutParams ?: return
+        try {
+            windowManager?.updateViewLayout(view, lp)
+        } catch (t: Throwable) {
+        }
+    }
+
+    private fun currentBounds(): Rect {
+        val wm = windowManager
+        if (wm != null) {
+            try {
+                return Rect(wm.maximumWindowMetrics.bounds)
+            } catch (t: Throwable) {
+            }
+        }
+        return Rect(
+            0,
+            0,
+            resources.displayMetrics.widthPixels,
+            resources.displayMetrics.heightPixels
+        )
+    }
+
+    private fun cornerPosition(bounds: Rect, corner: Int, width: Int, height: Int): Pair<Int, Int> {
+        val marginX = dp(14f).roundToInt()
+        val topMargin = max(dp(10f), statusBarInset + dp(6f)).roundToInt()
+        val bottomMargin = max(dp(10f), navigationBarInset + dp(6f)).roundToInt()
+        val leftX = marginX
+        val rightX = bounds.right - width - marginX
+        val topY = topMargin
+        val bottomY = bounds.bottom - height - bottomMargin
+        return when (corner) {
+            CORNER_TOP_RIGHT -> Pair(rightX, topY)
+            CORNER_BOTTOM_LEFT -> Pair(leftX, bottomY)
+            CORNER_BOTTOM_RIGHT -> Pair(rightX, bottomY)
+            else -> Pair(leftX, topY)
+        }
+    }
+
+    private fun clampInside(bounds: Rect, lp: WindowManager.LayoutParams) {
+        val minX = edgeSnapPx()
+        val maxX = bounds.right - lp.width - minX
+        val minY = statusBarInset + dp(4f).roundToInt()
+        val maxY = bounds.bottom - lp.height - max(dp(4f).roundToInt(), navigationBarInset)
+        lp.x = lp.x.coerceIn(minX, max(minX, maxX))
+        lp.y = lp.y.coerceIn(minY, max(minY, maxY))
+    }
+
+    private fun clampVertical(bounds: Rect, lp: WindowManager.LayoutParams) {
+        val minY = statusBarInset + dp(4f).roundToInt()
+        val maxY = bounds.bottom - lp.height - max(dp(4f).roundToInt(), navigationBarInset)
+        lp.y = lp.y.coerceIn(minY, max(minY, maxY))
+    }
+
+    private fun edgeSnapPx(): Int = dp(2f).roundToInt()
+
+    private fun recomputeInsets() {
+        val view = overlayView ?: return
+        var statusTop = 0
+        var navBottom = 0
+        val insets = view.rootWindowInsets
+        if (insets != null) {
+            statusTop = insets.getInsets(WindowInsets.Type.statusBars()).top
+            navBottom = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+        }
+        statusBarInset = if (statusTop > 0) statusTop
+        else fallbackDimen("status_bar_height", dp(24f).roundToInt())
+        navigationBarInset = if (navBottom > 0) navBottom
+        else fallbackDimen("navigation_bar_height", dp(24f).roundToInt())
+    }
+
+    private fun fallbackDimen(name: String, fallbackPx: Int): Int {
+        return try {
+            val id = resources.getIdentifier(name, "dimen", "android")
+            if (id > 0) resources.getDimensionPixelSize(id) else fallbackPx
+        } catch (t: Throwable) {
+            fallbackPx
+        }
+    }
+
+    private fun miniWidthPx(): Int = (dp(150f) * Prefs.scaleFor(this)).roundToInt()
+    private fun miniHeightPx(): Int = (dp(230f) * Prefs.scaleFor(this)).roundToInt()
+    private fun bubbleSizePx(): Int = dp(48f).roundToInt()
+
+    private fun dp(value: Float): Float =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
+
+    // ------------------------------------------------------------------
+    // Notification (silent, low priority)
+    // ------------------------------------------------------------------
+
+    private fun ensureNotificationChannel() {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.notif_channel_name),
+            NotificationManager.IMPORTANCE_MIN
+        )
+        channel.description = getString(R.string.notif_channel_desc)
+        channel.setShowBadge(false)
+        channel.setSound(null, null)
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, OverlayService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle(getString(R.string.notif_title))
+            .setContentText(getString(R.string.notif_text))
+            .setSmallIcon(R.drawable.ic_stat_dayfloat)
+            .setOngoing(true)
+            .setContentIntent(openIntent)
+            .addAction(0, getString(R.string.notif_action_stop), stopIntent)
+            .build()
+    }
+
+    companion object {
+        const val ACTION_START = "com.bee7.dayfloat.action.START"
+        const val ACTION_STOP = "com.bee7.dayfloat.action.STOP"
+        const val ACTION_REFRESH_PREFS = "com.bee7.dayfloat.action.REFRESH_PREFS"
+
+        private const val CHANNEL_ID = "dayfloat_overlay_channel"
+        private const val NOTIFICATION_ID = 42
+        private const val TICK_MS = 60_000L
+        private const val TUCK_DELAY_MS = 3_000L
+
+        private const val CORNER_TOP_LEFT = 0
+        private const val CORNER_TOP_RIGHT = 1
+        private const val CORNER_BOTTOM_LEFT = 2
+        private const val CORNER_BOTTOM_RIGHT = 3
+
+        var isRunning = false
+            private set
+    }
+}
