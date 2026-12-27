@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.WindowInsets
@@ -155,6 +156,7 @@ class OverlayService : Service() {
         try {
             wm.addView(view, params)
         } catch (t: Throwable) {
+            Log.w(TAG, "Could not add overlay view", t)
             overlayView = null
             layoutParams = null
             stopSelf()
@@ -199,8 +201,10 @@ class OverlayService : Service() {
             val list = try {
                 CalendarReader.queryTodayEvents(this, startMillis, endMillis, selection)
             } catch (t: Throwable) {
+                Log.w(TAG, "Calendar refresh failed", t)
                 emptyList()
             }
+            Log.d(TAG, "refreshEvents: ${list.size} event(s) for window $startMillis..$endMillis")
             mainHandler.post { view.setEvents(list) }
         }.start()
     }
@@ -612,6 +616,8 @@ class OverlayService : Service() {
     }
 
     companion object {
+        private const val TAG = "DayFloat"
+
         const val ACTION_START = "com.bee7.dayfloat.action.START"
         const val ACTION_STOP = "com.bee7.dayfloat.action.STOP"
         const val ACTION_REFRESH_PREFS = "com.bee7.dayfloat.action.REFRESH_PREFS"
