@@ -110,6 +110,7 @@ class OverlayService : Service() {
         windowManager = wm
 
         val view = TimelineOverlayView(this)
+        view.applyBackgroundOpacity(Prefs.getOpacity(this))
         view.setListener(object : TimelineOverlayView.TouchListener {
             override fun onSingleTap() {
                 handleTap()
@@ -192,9 +193,11 @@ class OverlayService : Service() {
         val view = overlayView ?: return
         val startMillis = CalendarReader.startOfDay(System.currentTimeMillis())
         val endMillis = CalendarReader.endOfDay(startMillis)
+        val selection: Set<String>? =
+            if (Prefs.isCalendarsConfigured(this)) Prefs.getSelectedCalendarIds(this) else null
         Thread {
             val list = try {
-                CalendarReader.queryTodayEvents(this, startMillis, endMillis)
+                CalendarReader.queryTodayEvents(this, startMillis, endMillis, selection)
             } catch (t: Throwable) {
                 emptyList()
             }
@@ -222,6 +225,7 @@ class OverlayService : Service() {
     private fun refreshForPrefsChange() {
         val view = overlayView ?: return
         val lp = layoutParams ?: return
+        view.applyBackgroundOpacity(Prefs.getOpacity(this))
         if (!Prefs.isAutoTuck(this) && overlayState == OverlayState.TUCKED) {
             overlayState = OverlayState.BUBBLE
             view.animate().alpha(1f).setDuration(150L).start()
@@ -230,6 +234,9 @@ class OverlayService : Service() {
             OverlayState.MINI -> {
                 lp.width = miniWidthPx()
                 lp.height = miniHeightPx()
+                // Clamp the resized window inside the screen so it never
+                // ends up off-screen after a live size change.
+                clampInside(currentBounds(), lp)
                 snapToNearestCorner(true)
             }
             OverlayState.BUBBLE -> snapBubbleToEdge(true)
@@ -503,10 +510,14 @@ class OverlayService : Service() {
         val rightX = bounds.right - width - marginX
         val topY = topMargin
         val bottomY = bounds.bottom - height - bottomMargin
+        // Keep the window on-screen even if it is nearly as large as the
+        // screen itself (the card can be resized up to 320 x 460 dp).
+        val maxX = max(leftX, bounds.right - width)
+        val maxY = max(topY, bounds.bottom - height)
         return when (corner) {
-            CORNER_TOP_RIGHT -> Pair(rightX, topY)
-            CORNER_BOTTOM_LEFT -> Pair(leftX, bottomY)
-            CORNER_BOTTOM_RIGHT -> Pair(rightX, bottomY)
+            CORNER_TOP_RIGHT -> Pair(rightX.coerceIn(0, maxX), topY)
+            CORNER_BOTTOM_LEFT -> Pair(leftX, bottomY.coerceIn(0, maxY))
+            CORNER_BOTTOM_RIGHT -> Pair(rightX.coerceIn(0, maxX), bottomY.coerceIn(0, maxY))
             else -> Pair(leftX, topY)
         }
     }
@@ -552,8 +563,8 @@ class OverlayService : Service() {
         }
     }
 
-    private fun miniWidthPx(): Int = (dp(150f) * Prefs.scaleFor(this)).roundToInt()
-    private fun miniHeightPx(): Int = (dp(230f) * Prefs.scaleFor(this)).roundToInt()
+    private fun miniWidthPx(): Int = dp(Prefs.getWidthDp(this).toFloat()).roundToInt()
+    private fun miniHeightPx(): Int = dp(Prefs.getHeightDp(this).toFloat()).roundToInt()
     private fun bubbleSizePx(): Int = dp(48f).roundToInt()
 
     private fun dp(value: Float): Float =

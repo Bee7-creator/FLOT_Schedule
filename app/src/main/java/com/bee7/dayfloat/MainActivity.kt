@@ -5,12 +5,18 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
-import android.widget.RadioGroup
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.widget.CheckBox
+import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -23,8 +29,10 @@ import java.io.StringWriter
 
 /**
  * Minimal dark Material setup screen: permission statuses, the master
- * switch for the floating timeline, the size selector and the auto-tuck
- * toggle. Everything persists in SharedPreferences via [Prefs].
+ * switch for the floating timeline, the local calendar selector and the
+ * live opacity/width/height sliders. Everything persists in
+ * SharedPreferences via [Prefs]; every change notifies [OverlayService]
+ * immediately so the floating card updates live.
  *
  * Every startup path is wrapped in a fail-safe handler: if anything in
  * the normal setup throws, the full stack trace is rendered in a
@@ -40,6 +48,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private var suppressSwitchCallback = false
+    private var suppressCalendarCallback = false
     private var uiReady = false
 
     private lateinit var statusOverlay: TextView
@@ -49,7 +58,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnNotifications: MaterialButton
     private lateinit var switchMaster: MaterialSwitch
     private lateinit var switchAutoTuck: MaterialSwitch
-    private lateinit var sizeGroup: RadioGroup
+    private lateinit var calendarsContainer: LinearLayout
+    private lateinit var tvOpacityValue: TextView
+    private lateinit var tvWidthValue: TextView
+    private lateinit var tvHeightValue: TextView
+    private lateinit var sbOpacity: SeekBar
+    private lateinit var sbWidth: SeekBar
+    private lateinit var sbHeight: SeekBar
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,6 +72,7 @@ class MainActivity : AppCompatActivity() {
             setContentView(R.layout.activity_main)
             setupUi()
             uiReady = true
+            loadCalendars()
         } catch (t: Throwable) {
             Log.e(TAG, "Startup failed", t)
             showFatalError(t)
@@ -71,7 +87,13 @@ class MainActivity : AppCompatActivity() {
         btnNotifications = findViewById(R.id.btn_notifications)
         switchMaster = findViewById(R.id.switch_master)
         switchAutoTuck = findViewById(R.id.switch_auto_tuck)
-        sizeGroup = findViewById(R.id.rg_size)
+        calendarsContainer = findViewById(R.id.calendar_list)
+        tvOpacityValue = findViewById(R.id.tv_opacity_value)
+        tvWidthValue = findViewById(R.id.tv_width_value)
+        tvHeightValue = findViewById(R.id.tv_height_value)
+        sbOpacity = findViewById(R.id.sb_opacity)
+        sbWidth = findViewById(R.id.sb_width)
+        sbHeight = findViewById(R.id.sb_height)
 
         findViewById<MaterialButton>(R.id.btn_overlay).setOnClickListener {
             startActivity(
@@ -85,6 +107,7 @@ class MainActivity : AppCompatActivity() {
         btnCalendar.setOnClickListener {
             if (hasCalendarPermission()) {
                 refreshStatuses()
+                loadCalendars()
             } else {
                 ActivityCompat.requestPermissions(
                     this,
@@ -111,28 +134,203 @@ class MainActivity : AppCompatActivity() {
             if (checked) startOverlay() else stopOverlay()
         }
 
-        sizeGroup.setOnCheckedChangeListener { _, checkedId ->
-            val size = when (checkedId) {
-                R.id.rb_small -> Prefs.SIZE_SMALL
-                R.id.rb_large -> Prefs.SIZE_LARGE
-                else -> Prefs.SIZE_MEDIUM
-            }
-            Prefs.setSize(this, size)
-            notifyServicePrefsChanged()
-        }
-
         switchAutoTuck.isChecked = Prefs.isAutoTuck(this)
         switchAutoTuck.setOnCheckedChangeListener { _, checked ->
             Prefs.setAutoTuck(this, checked)
             notifyServicePrefsChanged()
         }
 
-        when (Prefs.getSize(this)) {
-            Prefs.SIZE_SMALL -> sizeGroup.check(R.id.rb_small)
-            Prefs.SIZE_LARGE -> sizeGroup.check(R.id.rb_large)
-            else -> sizeGroup.check(R.id.rb_medium)
+        bindSlider(
+            sbOpacity,
+            Prefs.OPACITY_MIN,
+            Prefs.OPACITY_MAX - Prefs.OPACITY_MIN,
+            Prefs.getOpacity(this) - Prefs.OPACITY_MIN,
+            Prefs.OPACITY_DEFAULT - Prefs.OPACITY_MIN,
+            tvOpacityValue
+        ) { value -> "$value%" }
+
+        bindSlider(
+            sbWidth,
+            Prefs.WIDTH_MIN,
+            Prefs.WIDTH_MAX - Prefs.WIDTH_MIN,
+            Prefs.getWidthDp(this) - Prefs.WIDTH_MIN,
+            Prefs.WIDTH_DEFAULT - Prefs.WIDTH_MIN,
+            tvWidthValue
+        ) { value -> "${value}dp" }
+
+        bindSlider(
+            sbHeight,
+            Prefs.HEIGHT_MIN,
+            Prefs.HEIGHT_MAX - Prefs.HEIGHT_MIN,
+            Prefs.getHeightDp(this) - Prefs.HEIGHT_MIN,
+            Prefs.HEIGHT_DEFAULT - Prefs.HEIGHT_MIN,
+            tvHeightValue
+        ) { value -> "${value}dp" }
+    }
+
+    /**
+     * Wires one SeekBar to its preference: the label shows the live
+     * value, every move is persisted and the overlay service is notified
+     * immediately so the floating card resizes live.
+     */
+    private fun bindSlider(
+        seekBar: SeekBar,
+        offset: Int,
+        max: Int,
+        storedProgress: Int,
+        defaultProgress: Int,
+        valueLabel: TextView,
+        format: (Int) -> String
+    ) {
+        seekBar.max = max
+        val progress = if (storedProgress in 0..max) storedProgress else defaultProgress
+        seekBar.progress = progress
+        valueLabel.text = format(progress + offset)
+        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                if (!uiReady) return
+                val real = value + offset
+                valueLabel.text = format(real)
+                persistSlider(seekBar, real)
+                if (fromUser) notifyServicePrefsChanged()
+            }
+
+            override fun onStartTrackingTouch(bar: SeekBar?) = Unit
+
+            override fun onStopTrackingTouch(bar: SeekBar?) = Unit
+        })
+    }
+
+    private fun persistSlider(seekBar: SeekBar, value: Int) {
+        when (seekBar.id) {
+            R.id.sb_opacity -> Prefs.setOpacity(this, value)
+            R.id.sb_width -> Prefs.setWidthDp(this, value)
+            R.id.sb_height -> Prefs.setHeightDp(this, value)
         }
     }
+
+    // ------------------------------------------------------------------
+    // Local calendar selector (no account login, pure device provider)
+    // ------------------------------------------------------------------
+
+    private fun loadCalendars() {
+        Thread {
+            val calendars = try {
+                CalendarReader.queryCalendars(this)
+            } catch (t: Throwable) {
+                Log.e(TAG, "Calendar listing failed", t)
+                emptyList()
+            }
+            runOnUiThread {
+                if (!uiReady || isFinishing || isDestroyed) return@runOnUiThread
+                try {
+                    showCalendars(calendars)
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Calendar UI failed", t)
+                }
+            }
+        }.start()
+    }
+
+    private fun showCalendars(calendars: List<CalendarReader.DeviceCalendar>) {
+        calendarsContainer.removeAllViews()
+        if (calendars.isEmpty()) {
+            val hint = TextView(this)
+            hint.setText(R.string.empty_no_permission)
+            hint.setTextColor(getColor(R.color.on_surface_variant))
+            hint.textSize = 13f
+            calendarsContainer.addView(hint)
+            return
+        }
+
+        // First launch: default to all calendars selected and persist so
+        // the overlay service can filter on the stored set.
+        if (!Prefs.isCalendarsConfigured(this)) {
+            Prefs.setSelectedCalendarIds(
+                this,
+                calendars.map { it.id.toString() }.toSet()
+            )
+            Prefs.setCalendarsConfigured(this)
+        }
+        val selected = Prefs.getSelectedCalendarIds(this)
+
+        suppressCalendarCallback = true
+        for (calendar in calendars) {
+            calendarsContainer.addView(buildCalendarRow(calendar, selected))
+        }
+        suppressCalendarCallback = false
+    }
+
+    private fun buildCalendarRow(
+        calendar: CalendarReader.DeviceCalendar,
+        selected: Set<String>
+    ): View {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(0, dp(10f).toInt(), 0, dp(10f).toInt())
+
+        // Color dot for the calendar.
+        val dot = View(this)
+        val dotBackground = GradientDrawable()
+        dotBackground.shape = GradientDrawable.OVAL
+        dotBackground.setColor(
+            if (calendar.color == 0 || Color.alpha(calendar.color) == 0) 0xFF8AB4F8.toInt()
+            else calendar.color
+        )
+        dot.background = dotBackground
+        val dotParams = LinearLayout.LayoutParams(dp(14f).toInt(), dp(14f).toInt())
+        row.addView(dot, dotParams)
+
+        // Name + account sub-label.
+        val textColumn = LinearLayout(this)
+        textColumn.orientation = LinearLayout.VERTICAL
+
+        val name = TextView(this)
+        name.text = calendar.displayName
+        name.setTextColor(getColor(R.color.on_surface))
+        name.textSize = 14f
+        name.setTypeface(name.typeface, Typeface.BOLD)
+        name.maxLines = 1
+        name.ellipsize = android.text.TextUtils.TruncateAt.END
+        textColumn.addView(name)
+
+        if (calendar.accountName.isNotBlank()) {
+            val account = TextView(this)
+            account.text = calendar.accountName
+            account.setTextColor(getColor(R.color.on_surface_variant))
+            account.textSize = 12f
+            account.maxLines = 1
+            account.ellipsize = android.text.TextUtils.TruncateAt.END
+            textColumn.addView(account)
+        }
+
+        val textParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        textParams.marginStart = dp(12f).toInt()
+        row.addView(textColumn, textParams)
+
+        // Selection checkbox.
+        val checkbox = CheckBox(this)
+        checkbox.isChecked = selected.contains(calendar.id.toString())
+        checkbox.setOnCheckedChangeListener { _, checked ->
+            if (suppressCalendarCallback) return@setOnCheckedChangeListener
+            toggleCalendar(calendar.id.toString(), checked)
+        }
+        row.addView(checkbox)
+
+        return row
+    }
+
+    private fun toggleCalendar(calendarId: String, checked: Boolean) {
+        val current = Prefs.getSelectedCalendarIds(this).toMutableSet()
+        if (checked) current.add(calendarId) else current.remove(calendarId)
+        Prefs.setSelectedCalendarIds(this, current)
+        notifyServicePrefsChanged()
+    }
+
+    // ------------------------------------------------------------------
+    // Lifecycle + statuses
+    // ------------------------------------------------------------------
 
     override fun onResume() {
         super.onResume()
@@ -157,6 +355,7 @@ class MainActivity : AppCompatActivity() {
         if (!uiReady) return
         try {
             refreshStatuses()
+            if (requestCode == REQUEST_CALENDAR) loadCalendars()
         } catch (t: Throwable) {
             Log.e(TAG, "Permission result handling failed", t)
             showFatalError(t)
@@ -265,4 +464,7 @@ class MainActivity : AppCompatActivity() {
             Log.e(TAG, "Could not render error screen", render)
         }
     }
+
+    private fun dp(value: Float): Float =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
 }
