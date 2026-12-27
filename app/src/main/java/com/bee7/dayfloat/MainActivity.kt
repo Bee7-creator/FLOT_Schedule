@@ -236,7 +236,12 @@ class MainActivity : AppCompatActivity() {
             sw.write("DayFloat startup error\n\n")
             sw.write("Device: ${Build.MANUFACTURER} ${Build.MODEL}\n")
             sw.write("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n")
-            sw.write("App: versionName ${appInfo.let { packageManager.getPackageInfo(packageName, 0).versionName }}\n\n")
+            val versionName = try {
+                packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+            } catch (e: Exception) {
+                "?"
+            }
+            sw.write("App version: $versionName\n\n")
             sw.write(t.toString())
             sw.write("\n\n")
             val pw = PrintWriter(sw)
