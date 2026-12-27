@@ -42,6 +42,10 @@ object Prefs {
     private const val KEY_GOOGLE_PENDING_STATE = "google_pending_state"
     private const val KEY_GOOGLE_PENDING_VERIFIER = "google_pending_verifier"
 
+    // Last human-readable OAuth sign-in failure, surfaced in the Google
+    // cards instead of failing silently. Never contains token material.
+    private const val KEY_GOOGLE_LAST_ERROR = "google_last_error"
+
     // The Google calendars the user selected in the picker.
     private const val KEY_GOOGLE_CALENDAR_IDS = "google_calendar_ids"
     private const val KEY_GOOGLE_CALENDARS_CONFIGURED = "google_calendars_configured"
@@ -222,6 +226,23 @@ object Prefs {
             .remove(KEY_GOOGLE_PENDING_STATE)
             .remove(KEY_GOOGLE_PENDING_VERIFIER)
             .apply()
+    }
+
+    // ------------------------------------------------------------------
+    // Last OAuth sign-in error (visible, non-secret)
+    // ------------------------------------------------------------------
+
+    /** The last sign-in failure in human-readable form; empty when none. */
+    fun getGoogleLastError(context: Context): String =
+        prefs(context).getString(KEY_GOOGLE_LAST_ERROR, "") ?: ""
+
+    /** Records a sign-in failure so both Google cards can display it. */
+    fun setGoogleLastError(context: Context, message: String) {
+        prefs(context).edit().putString(KEY_GOOGLE_LAST_ERROR, message).apply()
+    }
+
+    fun clearGoogleLastError(context: Context) {
+        prefs(context).edit().remove(KEY_GOOGLE_LAST_ERROR).apply()
     }
 
     // ------------------------------------------------------------------
