@@ -7,7 +7,7 @@
     <string name="perm_overlay_title">Display over other apps</string>
     <string name="perm_overlay_desc">Needed to keep the timeline visible above other apps</string>
     <string name="perm_calendar_title">Calendar access</string>
-    <string name="perm_calendar_desc">Reads today\'s events from your device calendar</string>
+    <string name="perm_calendar_desc">Reads today\u0027s events from your device calendar</string>
     <string name="perm_notifications_title">Notifications</string>
     <string name="perm_notifications_desc">Shows a silent status notification while the overlay runs</string>
     <string name="status_checking">Checking...</string>
@@ -19,10 +19,12 @@
     <string name="btn_ok">Done</string>
     <string name="master_title">Show Floating Timeline</string>
     <string name="master_desc">Starts the floating day view on top of any app</string>
-    <string name="size_section_title">Timeline size</string>
-    <string name="size_small">Small</string>
-    <string name="size_medium">Medium</string>
-    <string name="size_large">Large</string>
+    <string name="calendars_section_title">Calendars to show</string>
+    <string name="calendars_section_desc">Choose which device calendars appear on the floating timeline. All are selected by default.</string>
+    <string name="appearance_section_title">Floating card size</string>
+    <string name="slider_opacity">Background opacity</string>
+    <string name="slider_width">Width</string>
+    <string name="slider_height">Height</string>
     <string name="autotuck_title">Auto-tuck bubble</string>
     <string name="autotuck_desc">Tuck the bubble halfway off-screen after 3 seconds of inactivity</string>
     <string name="notif_channel_name">DayFloat overlay</string>
