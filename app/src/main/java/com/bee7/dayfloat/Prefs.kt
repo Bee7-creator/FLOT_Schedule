@@ -6,8 +6,8 @@ import android.content.SharedPreferences
 /**
  * Small typed wrapper around SharedPreferences holding the floating card
  * geometry (background opacity, width, height), the auto-tuck toggle,
- * the last snapped corner and the set of device calendar IDs the user
- * wants to see on the timeline.
+ * the last snapped corner, the set of device calendar IDs the user
+ * wants to see on the timeline and the set of pinned event-block keys.
  */
 object Prefs {
 
@@ -19,6 +19,7 @@ object Prefs {
     private const val KEY_AUTO_TUCK = "auto_tuck"
     private const val KEY_SELECTED_CALENDARS = "selected_calendars"
     private const val KEY_CALENDARS_CONFIGURED = "calendars_configured"
+    private const val KEY_PINNED_EVENTS = "pinned_event_keys"
 
     /** Background opacity range and default, in percent. */
     const val OPACITY_MIN = 20
@@ -98,6 +99,23 @@ object Prefs {
 
     fun setCalendarsConfigured(context: Context) {
         prefs(context).edit().putBoolean(KEY_CALENDARS_CONFIGURED, true).apply()
+    }
+
+    // ------------------------------------------------------------------
+    // Pinned blocks
+    // ------------------------------------------------------------------
+
+    /**
+     * Keys of pinned event blocks, each formatted "title|startTimeMillis"
+     * so a pin survives refreshes, reboots and provider ID churn without
+     * depending on provider-side event IDs. Order is not meaningful; the
+     * overlay sorts pinned blocks by start time.
+     */
+    fun getPinnedEventKeys(context: Context): Set<String> =
+        prefs(context).getStringSet(KEY_PINNED_EVENTS, emptySet()) ?: emptySet()
+
+    fun setPinnedEventKeys(context: Context, keys: Set<String>) {
+        prefs(context).edit().putStringSet(KEY_PINNED_EVENTS, keys).apply()
     }
 
     // ------------------------------------------------------------------

@@ -12,10 +12,13 @@ import android.os.Looper
 import android.text.TextPaint
 import android.text.TextUtils
 import android.util.TypedValue
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
+import android.widget.OverScroller
 import androidx.core.graphics.ColorUtils
 import java.util.Calendar
 import java.util.Locale
@@ -28,15 +31,27 @@ import kotlin.math.roundToInt
 /**
  * Custom Canvas view rendering the Google Calendar-style Day View.
  *
- * MINI mode draws a translucent dark rounded card with a vertical
- * 24-hour timeline: rounded color-coded event blocks spanning the full
- * card width (no left hour gutter), subtle horizontal hour gridlines and
- * a crisp white now-line ("1:05 PM" on the left, "10m left" on the right)
- * that auto-centers on the current time. Both labels are drawn on a
- * small dark pill below the line and never overlap block titles. Title
- * text color adapts to the luminance of each event block color, and the
- * opacity slider scales the card background AND the event blocks. BUBBLE
- * mode draws a compact 48 dp rounded-square icon. The view is refreshed
+ * MINI mode draws a translucent dark rounded card with three zones:
+ *
+ *  - a top drag-handle bar (grabber pill): dragging ONLY this bar moves
+ *    the floating window around the screen (snap to corners, collapse
+ *    to a bubble) via the service's window-drag handling;
+ *  - an optional pinned strip just below the bar, showing pinned blocks
+ *    as compact pills sorted by start time (tap a pill to unpin);
+ *  - a scrollable 24-hour timeline occupying the rest of the card:
+ *    vertical drag scrolls to earlier/later blocks (with fling), and the
+ *    view auto-scrolls the now-line into the viewport when the card
+ *    opens or refreshes - as long as the user has not scrolled away
+ *    manually; if they have, it re-centers only once "now" leaves the
+ *    visible window.
+ *
+ * Long-pressing an event block pins/unpins it (haptic feedback, brighter
+ * border and a pin dot mark pinned blocks). Pin keys are
+ * "title|startTimeMillis" so they survive refreshes and reboots; the
+ * service persists them via [Prefs].
+ *
+ * BUBBLE mode draws the compact 48 dp rounded-square icon; the entire
+ * bubble surface drags the window, as before. The view is refreshed
  * every 60 seconds by an internal tick.
  */
 class TimelineOverlayView(context: Context) : View(context) {
@@ -48,12 +63,19 @@ class TimelineOverlayView(context: Context) : View(context) {
         fun onDragStart(rawX: Float, rawY: Float)
         fun onDragMove(rawX: Float, rawY: Float)
         fun onDragEnd(rawX: Float, rawY: Float)
+
+        /** A block was long-pressed (or a pinned pill tapped): toggle its pin. */
+        fun onPinToggle(pinKey: String)
     }
 
     companion object {
         private const val TICK_MS = 60_000L
         private const val MILLIS_PER_HOUR = 3_600_000L
+        private const val DAY_MS = 24L * MILLIS_PER_HOUR
         private const val VISIBLE_HOURS = 4.0f
+        private const val HEADER_DP = 18f
+        private const val PIN_STRIP_DP = 24f
+        private const val SNAP_ANIM_MS = 250
         private val DEFAULT_EVENT_COLOR = Color.rgb(138, 180, 248)
         private val CARD_BACKGROUND = Color.parseColor("#121418")
         private val CARD_BORDER = Color.parseColor("#33FFFFFF")
@@ -65,6 +87,7 @@ class TimelineOverlayView(context: Context) : View(context) {
     var mode = Mode.MINI
         private set
 
+    /** True only while the user drags the WINDOW via the header bar. */
     var isUserDragging = false
         private set
 
@@ -76,10 +99,35 @@ class TimelineOverlayView(context: Context) : View(context) {
     /** Last user-selected opacity in percent (20..100); scales blocks too. */
     private var opacityPercent = 100
 
+    /** Keys ("title|startTimeMillis") of pinned blocks; persisted by the service. */
+    private var pinnedKeys: Set<String> = emptySet()
+
+    // Timeline scrolling state
+    private val scroller = OverScroller(context)
+    private var scrollOffsetPx = 0f
+    private var followNow = true
+    private var pendingSnap = false
+
     private val rect = RectF()
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val maxFlingVelocity =
+        ViewConfiguration.get(context).scaledMaximumFlingVelocity
+    private val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
+
+    private enum class TouchRegion { HEADER, PIN_STRIP, TIMELINE }
+
     private var downRawX = 0f
     private var downRawY = 0f
+    private var downX = 0f
+    private var downY = 0f
+    private var lastTouchY = 0f
+    private var touchDecided = false
+    private var isWindowDrag = false
+    private var isTimelineScroll = false
+    private var longPressFired = false
+    private var touchRegion = TouchRegion.TIMELINE
+    private var velocityTracker: VelocityTracker? = null
+    private var longPressRunnable: Runnable? = null
 
     private val tickHandler = Handler(Looper.getMainLooper())
     private val tickRunnable = object : Runnable {
@@ -138,6 +186,18 @@ class TimelineOverlayView(context: Context) : View(context) {
         textAlign = Paint.Align.CENTER
     }
     private val bubbleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val grabberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#66FFFFFF")
+    }
+    private val pinPillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pinPillTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = sp(9f)
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+    }
+    private val pinDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        setShadowLayer(dp(2f), 0f, 0f, Color.argb(170, 0, 0, 0))
+    }
 
     private val roundedOutline = object : ViewOutlineProvider() {
         override fun getOutline(view: View, outline: Outline) {
@@ -164,6 +224,13 @@ class TimelineOverlayView(context: Context) : View(context) {
         if (mode == newMode) return
         mode = newMode
         currentRadius = if (mode == Mode.MINI) dp(18f) else dp(16f)
+        if (mode == Mode.MINI) {
+            // Freshly opened card: re-anchor on the current time.
+            followNow = true
+            scroller.forceFinished(true)
+            pendingSnap = true
+            snapToNow()
+        }
         invalidateOutline()
         invalidate()
     }
@@ -183,6 +250,29 @@ class TimelineOverlayView(context: Context) : View(context) {
 
     fun setEvents(list: List<CalendarReader.DayEvent>) {
         events = list
+        if (followNow) {
+            snapToNow()
+        } else {
+            // The user scrolled away manually; only take over again once
+            // the now-line has left the visible window so the card never
+            // goes stale, but without fighting the user either.
+            val ppm = pxPerMillis()
+            if (ppm > 0f) {
+                val now = System.currentTimeMillis()
+                val nowY = timelineTopPx() +
+                    (now - CalendarReader.startOfDay(now)) * ppm - scrollOffsetPx
+                if (nowY < timelineTopPx() || nowY > height) {
+                    followNow = true
+                    snapToNow()
+                }
+            }
+        }
+        invalidate()
+    }
+
+    /** Replaces the pinned-key set (called by the service after toggling). */
+    fun setPinnedKeys(keys: Set<String>) {
+        pinnedKeys = keys
         invalidate()
     }
 
@@ -201,6 +291,22 @@ class TimelineOverlayView(context: Context) : View(context) {
         super.onDetachedFromWindow()
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        scrollOffsetPx = scrollOffsetPx.coerceIn(0f, maxScrollPx())
+        if (pendingSnap && h > 0) {
+            pendingSnap = false
+            snapToNow()
+        }
+    }
+
+    override fun computeScroll() {
+        if (scroller.computeScrollOffset()) {
+            scrollOffsetPx = scroller.currY.toFloat().coerceIn(0f, maxScrollPx())
+            postInvalidateOnAnimation()
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
@@ -211,6 +317,91 @@ class TimelineOverlayView(context: Context) : View(context) {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Scroll geometry
+    // ------------------------------------------------------------------
+
+    private fun headerPx(): Float = if (mode == Mode.MINI) dp(HEADER_DP) else 0f
+
+    private fun pinStripPx(): Float =
+        if (mode == Mode.MINI && pinnedKeys.isNotEmpty()) dp(PIN_STRIP_DP) else 0f
+
+    private fun timelineTopPx(): Float = headerPx() + pinStripPx()
+
+    private fun pxPerMillis(): Float {
+        val viewport = height - timelineTopPx()
+        if (viewport <= 0f) return 0f
+        return viewport / (VISIBLE_HOURS * MILLIS_PER_HOUR)
+    }
+
+    private fun maxScrollPx(): Float {
+        val ppm = pxPerMillis()
+        if (ppm <= 0f) return 0f
+        return (DAY_MS * ppm - (height - timelineTopPx())).coerceAtLeast(0f)
+    }
+
+    /**
+     * Scrolls the now-line into the middle of the timeline viewport
+     * (clamped near midnight so no dead space appears), animating when
+     * the jump is large and snapping instantly otherwise.
+     */
+    fun snapToNow() {
+        if (width <= 0 || height <= 0) {
+            pendingSnap = true
+            return
+        }
+        val ppm = pxPerMillis()
+        if (ppm <= 0f) {
+            pendingSnap = true
+            return
+        }
+        val now = System.currentTimeMillis()
+        val dayStart = CalendarReader.startOfDay(now)
+        val spanMillis = (height - timelineTopPx()) / ppm
+        val targetMillis = when {
+            spanMillis >= DAY_MS -> 0f
+            else -> ((now - dayStart) - spanMillis / 2f).coerceIn(0f, DAY_MS - spanMillis)
+        }
+        val targetPx = targetMillis * ppm
+        val current = scrollOffsetPx.coerceIn(0f, maxScrollPx())
+        if (abs(targetPx - current) > dp(24f)) {
+            scroller.startScroll(
+                0,
+                current.roundToInt(),
+                0,
+                (targetPx - current).roundToInt(),
+                SNAP_ANIM_MS
+            )
+            postInvalidateOnAnimation()
+        } else {
+            scroller.forceFinished(true)
+            scrollOffsetPx = targetPx
+            invalidate()
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Pin keys
+    // ------------------------------------------------------------------
+
+    /**
+     * Stable identity of an occurrence across refreshes: title + start
+     * time. DayEvent carries no provider event ID, and this key survives
+     * calendar-ID re-issuing; titles are editable, so editing a pinned
+     * event's title simply retires the pin rather than pinning a block
+     * the user never chose.
+     */
+    private fun pinKeyOf(event: CalendarReader.DayEvent): String = "${event.title}|${event.begin}"
+
+    private fun titleOfKey(key: String): String = key.substringBeforeLast('|')
+
+    private fun beginOfKey(key: String): Long =
+        key.substringAfterLast('|', "0").toLongOrNull() ?: 0L
+
+    // ------------------------------------------------------------------
+    // Drawing
+    // ------------------------------------------------------------------
+
     private fun drawTimeline(canvas: Canvas) {
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
         canvas.drawRoundRect(rect, currentRadius, currentRadius, bgPaint)
@@ -220,34 +411,42 @@ class TimelineOverlayView(context: Context) : View(context) {
         val dayStart = CalendarReader.startOfDay(now)
         val dayEnd = CalendarReader.endOfDay(dayStart)
 
-        val pxPerHour = height / VISIBLE_HOURS
-        val pxPerMillis = pxPerHour / MILLIS_PER_HOUR
-        val spanMillis = (height / pxPerMillis).toLong()
-        val halfSpan = spanMillis / 2
+        val headerH = headerPx()
+        val stripH = pinStripPx()
+        val timelineTop = headerH + stripH
+        val viewportH = height - timelineTop
+        val ppm = if (viewportH > 0f) viewportH / (VISIBLE_HOURS * MILLIS_PER_HOUR) else 0f
+        if (ppm <= 0f) return
 
-        // Auto-center on "now" while keeping the timeline filled with the
-        // current day (clamped near midnight so no dead space appears).
-        val center = when {
-            now - dayStart < halfSpan -> dayStart + halfSpan
-            dayEnd - now < halfSpan -> dayEnd - halfSpan
-            else -> now
+        // Drag-handle bar: grabber pill centered near the top.
+        if (headerH > 0f) {
+            rect.set(width / 2f - dp(20f), dp(6.5f), width / 2f + dp(20f), dp(10.5f))
+            canvas.drawRoundRect(rect, dp(2f), dp(2f), grabberPaint)
         }
 
-        fun y(millis: Long): Float = height / 2f + (millis - center) * pxPerMillis
+        drawPinnedStrip(canvas, headerH, stripH)
+
+        fun y(millis: Long): Float =
+            timelineTop + (millis - dayStart) * ppm - scrollOffsetPx
 
         // No left hour gutter: event blocks span the full card width with
         // an 8 dp horizontal inner padding on both sides.
         val contentLeft = dp(8f)
         val contentRight = width - dp(8f)
 
+        // Everything below belongs to the scrollable timeline area; clip
+        // it so scrolled content never bleeds under the header/strip.
+        canvas.save()
+        canvas.clipRect(0f, timelineTop, width.toFloat(), height.toFloat())
+
         // Subtle horizontal hour gridlines (no hour number labels).
-        val firstVisibleMillis = center - halfSpan
+        val firstVisibleMillis = dayStart + (scrollOffsetPx / ppm).toLong()
         val rawStartHour = ((firstVisibleMillis - dayStart) / MILLIS_PER_HOUR).toInt()
         val startHour = rawStartHour.coerceIn(0, 24)
         for (h in startHour..24) {
             val millis = dayStart + h * MILLIS_PER_HOUR
             val lineY = y(millis)
-            if (lineY < dp(-12f)) continue
+            if (lineY < timelineTop - dp(12f)) continue
             if (lineY > height + dp(12f)) break
             canvas.drawLine(contentLeft, lineY, contentRight, lineY, hourLinePaint)
         }
@@ -257,11 +456,16 @@ class TimelineOverlayView(context: Context) : View(context) {
         // a dark pill behind them. Event titles are suppressed while they
         // would land inside the label band, so the two never overlap.
         val nowY = y(now)
-        val labelBelow = nowY <= height - dp(20f)
-        val labelBaseline = if (labelBelow) nowY + dp(14f) else nowY - dp(6f)
-        val labelMetrics = nowInfoPaint.fontMetrics
-        val labelBandTop = labelBaseline + labelMetrics.top - dp(3f)
-        val labelBandBottom = labelBaseline + labelMetrics.bottom + dp(3f)
+        val nowVisible = nowY >= timelineTop - dp(20f) && nowY <= height + dp(20f)
+        var labelBandTop = 0f
+        var labelBandBottom = 0f
+        if (nowVisible) {
+            val labelBelow = nowY <= height - dp(20f)
+            val labelBaseline = if (labelBelow) nowY + dp(14f) else nowY - dp(6f)
+            val labelMetrics = nowInfoPaint.fontMetrics
+            labelBandTop = labelBaseline + labelMetrics.top - dp(3f)
+            labelBandBottom = labelBaseline + labelMetrics.bottom + dp(3f)
+        }
 
         // Rounded, color-coded event blocks with a crisp 3 dp gap between
         // back-to-back events (1.5 dp inset on top and bottom each).
@@ -273,10 +477,10 @@ class TimelineOverlayView(context: Context) : View(context) {
 
             val top = y(beginClamped)
             val bottom = y(endClamped)
-            if (bottom < dp(4f) || top > height - dp(4f)) continue
+            if (bottom < timelineTop + dp(2f) || top > height) continue
 
-            val blockTop = max(top, dp(8f)) + dp(1.5f)
-            val blockBottom = min(bottom, height - dp(8f)) - dp(1.5f)
+            val blockTop = max(top, timelineTop + dp(1f)) + dp(1.5f)
+            val blockBottom = min(bottom, height - dp(2f)) - dp(1.5f)
             if (blockBottom - blockTop < dp(3f)) continue
 
             val blockColor = adjustedColor(event.color)
@@ -284,12 +488,16 @@ class TimelineOverlayView(context: Context) : View(context) {
             // The opacity slider scales the block fill too, but keeps a
             // visibility floor so blocks never disappear entirely.
             eventFillPaint.alpha = (225f * opacityPercent / 100f).roundToInt().coerceIn(56, 225)
+            val isPinned = pinnedKeys.contains(pinKeyOf(event))
             eventStrokePaint.color = blockColor
-            eventStrokePaint.alpha = 140
+            eventStrokePaint.alpha = if (isPinned) 235 else 140
 
             rect.set(contentLeft, blockTop, contentRight, blockBottom)
             canvas.drawRoundRect(rect, dp(7f), dp(7f), eventFillPaint)
             canvas.drawRoundRect(rect, dp(7f), dp(7f), eventStrokePaint)
+            if (isPinned && blockBottom - blockTop >= dp(10f)) {
+                canvas.drawCircle(contentRight - dp(9f), blockTop + dp(9f), dp(2.5f), pinDotPaint)
+            }
 
             // Tiny title text only when the block height allows it AND the
             // title would not collide with the now-line label band, in a
@@ -297,7 +505,7 @@ class TimelineOverlayView(context: Context) : View(context) {
             // both bright (yellow, light blue) and dark blocks.
             val titleBaseline = blockTop + dp(13f)
             if (blockBottom - blockTop >= dp(16f) &&
-                (titleBaseline < labelBandTop || titleBaseline > labelBandBottom)
+                (!nowVisible || titleBaseline < labelBandTop || titleBaseline > labelBandBottom)
             ) {
                 val avail = rect.width() - dp(12f)
                 if (avail > sp(12f)) {
@@ -321,26 +529,32 @@ class TimelineOverlayView(context: Context) : View(context) {
             if (event.begin <= now && event.end > now) runningEvent = event
         }
 
-        // Empty state near the top of the card so the now-line never
-        // cuts through the text.
+        // Empty state near the top of the timeline area so the now-line
+        // never cuts through the text.
         if (events.isEmpty() && emptyMessage.isNotEmpty()) {
-            canvas.drawText(emptyMessage, width / 2f, dp(30f), emptyPaint)
+            canvas.drawText(emptyMessage, width / 2f, timelineTop + dp(28f), emptyPaint)
         }
 
         // Crisp white now-line with a small dot on the left, clock time
         // and remaining minutes drawn on dark pills that never collide
         // with event titles.
-        val lineStart = dp(9f)
-        val lineEnd = width - dp(10f)
-        canvas.drawLine(lineStart, nowY, lineEnd, nowY, nowLinePaint)
-        canvas.drawCircle(lineStart, nowY, dp(3.5f), nowDotPaint)
+        if (nowVisible) {
+            val labelBelow = nowY <= height - dp(20f)
+            val labelBaseline = if (labelBelow) nowY + dp(14f) else nowY - dp(6f)
+            val lineStart = dp(9f)
+            val lineEnd = width - dp(10f)
+            canvas.drawLine(lineStart, nowY, lineEnd, nowY, nowLinePaint)
+            canvas.drawCircle(lineStart, nowY, dp(3.5f), nowDotPaint)
 
-        drawNowLabel(canvas, formatClock(now), lineStart + dp(10f), labelBaseline, Paint.Align.LEFT)
+            drawNowLabel(canvas, formatClock(now), lineStart + dp(10f), labelBaseline, Paint.Align.LEFT)
 
-        runningEvent?.let { ev ->
-            val remainMin = ceil(max(0L, ev.end - now) / 60000.0).toInt()
-            drawNowLabel(canvas, "${remainMin}m left", lineEnd, labelBaseline, Paint.Align.RIGHT)
+            runningEvent?.let { ev ->
+                val remainMin = ceil(max(0L, ev.end - now) / 60000.0).toInt()
+                drawNowLabel(canvas, "${remainMin}m left", lineEnd, labelBaseline, Paint.Align.RIGHT)
+            }
         }
+
+        canvas.restore()
     }
 
     /** Draws one now-line label on a dark rounded pill for readability. */
@@ -369,6 +583,69 @@ class TimelineOverlayView(context: Context) : View(context) {
         canvas.drawRoundRect(rect, dp(7f), dp(7f), nowLabelBgPaint)
         nowInfoPaint.textAlign = align
         canvas.drawText(text, anchorX, baselineY, nowInfoPaint)
+    }
+
+    // ------------------------------------------------------------------
+    // Pinned strip
+    // ------------------------------------------------------------------
+
+    private class PinnedPill(val rect: RectF, val key: String, val label: String)
+
+    /**
+     * Lays out the pinned-strip pills (shared by drawing and tap
+     * hit-testing), sorted by start time and clipped to the card width.
+     */
+    private fun pinnedPills(): List<PinnedPill> {
+        if (mode != Mode.MINI || pinnedKeys.isEmpty()) return emptyList()
+        val pills = ArrayList<PinnedPill>()
+        val pillH = dp(15f)
+        val y0 = headerPx() + (pinStripPx() - pillH) / 2f
+        val maxRight = width - dp(6f)
+        var x = dp(8f)
+        for (key in pinnedKeys.sortedBy { beginOfKey(it) }) {
+            val title = titleOfKey(key).ifBlank { "Event" }
+            val label = TextUtils.ellipsize(
+                title,
+                pinPillTextPaint,
+                dp(64f),
+                TextUtils.TruncateAt.END
+            ).toString()
+            val pillW = pinPillTextPaint.measureText(label) + dp(14f)
+            if (x + pillW > maxRight) break
+            pills.add(PinnedPill(RectF(x, y0, x + pillW, y0 + pillH), key, label))
+            x += pillW + dp(5f)
+        }
+        return pills
+    }
+
+    private fun drawPinnedStrip(canvas: Canvas, headerH: Float, stripH: Float) {
+        if (stripH <= 0f) return
+        val pills = pinnedPills()
+        val pillH = dp(15f)
+        val y0 = headerH + (stripH - pillH) / 2f
+        val fm = pinPillTextPaint.fontMetrics
+        for (pill in pills) {
+            val title = titleOfKey(pill.key).ifBlank { "Event" }
+            val color = events.firstOrNull { pinKeyOf(it) == pill.key }?.color
+                ?: CalendarReader.fallbackColor(title)
+            pinPillPaint.color = color
+            pinPillPaint.alpha = (225f * opacityPercent / 100f).roundToInt().coerceIn(90, 225)
+            canvas.drawRoundRect(pill.rect, dp(7f), dp(7f), pinPillPaint)
+            val darkText = ColorUtils.calculateLuminance(color) > LUMINANCE_THRESHOLD
+            pinPillTextPaint.color = if (darkText) TEXT_ON_BRIGHT else TEXT_ON_DARK
+            val baseline = pill.rect.centerY() - (fm.ascent + fm.descent) / 2f
+            canvas.drawText(pill.label, pill.rect.left + dp(7f), baseline, pinPillTextPaint)
+        }
+        if (pills.isNotEmpty() && pills.size < pinnedKeys.size) {
+            pinPillTextPaint.color = Color.parseColor("#CCCCCC")
+            val baseline = y0 + pillH / 2f - (fm.ascent + fm.descent) / 2f
+            canvas.drawText(
+                "+${pinnedKeys.size - pills.size}",
+                pills.last().rect.right + dp(6f),
+                baseline,
+                pinPillTextPaint
+            )
+        }
     }
 
     private fun drawBubble(canvas: Canvas) {
@@ -411,44 +688,152 @@ class TimelineOverlayView(context: Context) : View(context) {
         return String.format(Locale.US, "%d:%02d %s", hour12, minute, amPm)
     }
 
+    // ------------------------------------------------------------------
+    // Touch handling: header drags the window, timeline scrolls, blocks pin
+    // ------------------------------------------------------------------
+
+    private fun regionAt(x: Float, y: Float): TouchRegion = when {
+        mode == Mode.BUBBLE -> TouchRegion.HEADER // the whole bubble surface drags
+        y < headerPx() -> TouchRegion.HEADER
+        pinnedKeys.isNotEmpty() && y < headerPx() + pinStripPx() -> TouchRegion.PIN_STRIP
+        else -> TouchRegion.TIMELINE
+    }
+
+    /** The event occurrence under the given view-local Y, if any. */
+    private fun eventAt(viewY: Float): CalendarReader.DayEvent? {
+        val ppm = pxPerMillis()
+        if (ppm <= 0f) return null
+        val dayStart = CalendarReader.startOfDay(System.currentTimeMillis())
+        val millis = dayStart + ((viewY - timelineTopPx() + scrollOffsetPx) / ppm).toLong()
+        return events.firstOrNull { it.begin <= millis && millis < it.end }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                velocityTracker?.recycle()
+                velocityTracker = VelocityTracker.obtain()
+                velocityTracker?.addMovement(event)
                 downRawX = event.rawX
                 downRawY = event.rawY
+                downX = event.x
+                downY = event.y
+                lastTouchY = event.y
                 isUserDragging = false
+                isWindowDrag = false
+                isTimelineScroll = false
+                longPressFired = false
+                touchDecided = false
+                scroller.forceFinished(true)
+                touchRegion = regionAt(event.x, event.y)
+                if (touchRegion == TouchRegion.TIMELINE) {
+                    scheduleLongPress()
+                }
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val movedX = abs(event.rawX - downRawX)
-                val movedY = abs(event.rawY - downRawY)
-                if (!isUserDragging && (movedX > touchSlop || movedY > touchSlop)) {
-                    isUserDragging = true
-                    touchListener?.onDragStart(downRawX, downRawY)
+                velocityTracker?.addMovement(event)
+                if (!touchDecided && !longPressFired &&
+                    (abs(event.x - downX) > touchSlop || abs(event.y - downY) > touchSlop)
+                ) {
+                    touchDecided = true
+                    cancelLongPress()
+                    when (touchRegion) {
+                        TouchRegion.HEADER -> {
+                            // Only the header bar moves the floating window.
+                            isWindowDrag = true
+                            isUserDragging = true
+                            touchListener?.onDragStart(downRawX, downRawY)
+                        }
+                        TouchRegion.TIMELINE -> {
+                            // Dragging inside the calendar area scrolls it.
+                            isTimelineScroll = true
+                            followNow = false
+                            scroller.forceFinished(true)
+                        }
+                        TouchRegion.PIN_STRIP -> Unit // strip is tap-only
+                    }
                 }
-                if (isUserDragging) {
+                if (isWindowDrag) {
                     touchListener?.onDragMove(event.rawX, event.rawY)
+                } else if (isTimelineScroll) {
+                    val dy = event.y - lastTouchY
+                    lastTouchY = event.y
+                    scrollOffsetPx = (scrollOffsetPx - dy).coerceIn(0f, maxScrollPx())
+                    invalidate()
                 }
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                if (isUserDragging) {
+                velocityTracker?.addMovement(event)
+                velocityTracker?.computeCurrentVelocity(1000, maxFlingVelocity)
+                val velocityY = velocityTracker?.yVelocity ?: 0f
+                if (isWindowDrag) {
+                    isUserDragging = false
                     touchListener?.onDragEnd(event.rawX, event.rawY)
-                } else {
-                    performClick()
+                } else if (isTimelineScroll) {
+                    startFling(velocityY)
+                } else if (!longPressFired &&
+                    abs(event.x - downX) + abs(event.y - downY) <= touchSlop
+                ) {
+                    when (touchRegion) {
+                        TouchRegion.PIN_STRIP ->
+                            pinnedPills().firstOrNull { it.rect.contains(downX, downY) }?.let { pill ->
+                                touchListener?.onPinToggle(pill.key)
+                            }
+                        else -> performClick()
+                    }
                 }
-                isUserDragging = false
+                endTouch()
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
-                if (isUserDragging) {
+                if (isWindowDrag) {
+                    isUserDragging = false
                     touchListener?.onDragEnd(event.rawX, event.rawY)
                 }
-                isUserDragging = false
+                endTouch()
                 return true
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun startFling(rawVelocityY: Float) {
+        val maxScroll = maxScrollPx().roundToInt()
+        if (maxScroll <= 0) return
+        val current = scrollOffsetPx.roundToInt().coerceIn(0, maxScroll)
+        // Finger moving down (positive velocity) reveals earlier hours,
+        // i.e. the scroll offset decreases - hence the negation.
+        scroller.fling(0, current, 0, (-rawVelocityY).roundToInt(), 0, 0, 0, maxScroll)
+        postInvalidateOnAnimation()
+    }
+
+    private fun endTouch() {
+        cancelLongPress()
+        velocityTracker?.recycle()
+        velocityTracker = null
+        isWindowDrag = false
+        isTimelineScroll = false
+    }
+
+    private fun scheduleLongPress() {
+        cancelLongPress()
+        val r = Runnable {
+            longPressRunnable = null
+            if (longPressFired || touchDecided || isWindowDrag || isTimelineScroll) return@Runnable
+            val target = eventAt(downY) ?: return@Runnable
+            longPressFired = true
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            touchListener?.onPinToggle(pinKeyOf(target))
+        }
+        longPressRunnable = r
+        postDelayed(r, longPressTimeout)
+    }
+
+    private fun cancelLongPress() {
+        longPressRunnable?.let { removeCallbacks(it) }
+        longPressRunnable = null
     }
 
     override fun performClick(): Boolean {

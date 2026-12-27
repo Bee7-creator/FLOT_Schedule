@@ -6,13 +6,18 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
+import android.database.ContentObserver
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.CalendarContract
 import android.provider.Settings
 import android.util.Log
 import android.util.TypedValue
@@ -35,6 +40,19 @@ import kotlin.math.roundToInt
  *
  * The window is a pure TYPE_APPLICATION_OVERLAY: no Activity and no
  * Picture-in-Picture is ever launched for the floating view.
+ *
+ * Instant offline auto-refresh: a ContentObserver on
+ * [CalendarContract.CONTENT_URI] (notifyForDescendants) reloads the
+ * timeline whenever any app updates local Calendar Storage (block
+ * shifts, title/color changes, additions, deletions), debounced 800 ms.
+ * A 60 s fallback tick covers OEM builds (e.g. Lenovo ZUI) that
+ * suppress observer callbacks, and ACTION_DATE_CHANGED /
+ * ACTION_TIMEZONE_CHANGED broadcasts handle day rollover and travel.
+ * Everything runs locally through the CalendarProvider: no network.
+ *
+ * Pinning: long-pressing a block (or tapping a pill in the pinned
+ * strip) toggles its pin; keys persist in SharedPreferences via
+ * [Prefs.getPinnedEventKeys] and survive refreshes/reboots.
  */
 class OverlayService : Service() {
 
@@ -53,6 +71,11 @@ class OverlayService : Service() {
     private var tuckRunnable: Runnable? = null
     private var tickRunnable: Runnable? = null
     private var positionAnimator: ValueAnimator? = null
+
+    // Calendar-storage change monitoring
+    private var calendarObserver: ContentObserver? = null
+    private var calendarReceiver: BroadcastReceiver? = null
+    private var observerRefreshRunnable: Runnable? = null
 
     private var dragLastX = 0f
     private var dragLastY = 0f
@@ -112,6 +135,7 @@ class OverlayService : Service() {
 
         val view = TimelineOverlayView(this)
         view.applyBackgroundOpacity(Prefs.getOpacity(this))
+        view.setPinnedKeys(Prefs.getPinnedEventKeys(this))
         view.setListener(object : TimelineOverlayView.TouchListener {
             override fun onSingleTap() {
                 handleTap()
@@ -127,6 +151,10 @@ class OverlayService : Service() {
 
             override fun onDragEnd(rawX: Float, rawY: Float) {
                 handleDragEnd()
+            }
+
+            override fun onPinToggle(pinKey: String) {
+                handlePinToggle(pinKey)
             }
         })
         view.setEmptyMessage(
@@ -166,11 +194,13 @@ class OverlayService : Service() {
             recomputeInsets()
             reapplyCurrentPosition()
         }
+        registerCalendarMonitoring()
         refreshEvents()
         scheduleTick()
     }
 
     private fun teardown() {
+        unregisterCalendarMonitoring()
         cancelTuckTimer()
         tickRunnable?.let { mainHandler.removeCallbacks(it) }
         tickRunnable = null
@@ -185,6 +215,90 @@ class OverlayService : Service() {
             } catch (t: Throwable) {
             }
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Calendar storage monitoring (100% offline)
+    // ------------------------------------------------------------------
+
+    /**
+     * Registers the CalendarProvider ContentObserver and the local
+     * system-broadcast receiver. Everything runs against the on-device
+     * Calendar Storage; nothing here touches the network.
+     */
+    private fun registerCalendarMonitoring() {
+        if (calendarObserver == null && CalendarReader.hasCalendarPermission(this)) {
+            val observer = object : ContentObserver(mainHandler) {
+                override fun onChange(selfChange: Boolean) {
+                    scheduleObserverRefresh()
+                }
+            }
+            try {
+                contentResolver.registerContentObserver(
+                    CalendarContract.CONTENT_URI,
+                    true,
+                    observer
+                )
+                calendarObserver = observer
+                Log.d(TAG, "ContentObserver registered on CalendarContract.CONTENT_URI")
+            } catch (t: Throwable) {
+                Log.w(TAG, "Could not register calendar ContentObserver", t)
+            }
+        }
+        if (calendarReceiver == null) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    when (intent?.action) {
+                        Intent.ACTION_DATE_CHANGED,
+                        Intent.ACTION_TIMEZONE_CHANGED -> {
+                            Log.d(TAG, "System time event: ${intent.action} - refreshing events")
+                            refreshEvents()
+                        }
+                    }
+                }
+            }
+            // System broadcasts are exempt from the RECEIVER_EXPORTED /
+            // RECEIVER_NOT_EXPORTED requirement on targetSdk 35.
+            registerReceiver(
+                receiver,
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_DATE_CHANGED)
+                    addAction(Intent.ACTION_TIMEZONE_CHANGED)
+                }
+            )
+            calendarReceiver = receiver
+        }
+    }
+
+    /** Debounces ContentObserver storms (e.g. a bulk sync) into one refresh. */
+    private fun scheduleObserverRefresh() {
+        observerRefreshRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            observerRefreshRunnable = null
+            Log.d(TAG, "Calendar storage changed - refreshing events")
+            refreshEvents()
+        }
+        observerRefreshRunnable = r
+        mainHandler.postDelayed(r, OBSERVER_DEBOUNCE_MS)
+    }
+
+    private fun unregisterCalendarMonitoring() {
+        observerRefreshRunnable?.let { mainHandler.removeCallbacks(it) }
+        observerRefreshRunnable = null
+        calendarObserver?.let {
+            try {
+                contentResolver.unregisterContentObserver(it)
+            } catch (t: Throwable) {
+            }
+        }
+        calendarObserver = null
+        calendarReceiver?.let {
+            try {
+                unregisterReceiver(it)
+            } catch (t: Throwable) {
+            }
+        }
+        calendarReceiver = null
     }
 
     // ------------------------------------------------------------------
@@ -209,6 +323,11 @@ class OverlayService : Service() {
         }.start()
     }
 
+    /**
+     * Safety-net poll: even if an OEM build silently suppresses
+     * ContentObserver callbacks, the timeline never lags more than a
+     * minute behind Calendar Storage.
+     */
     private fun scheduleTick() {
         tickRunnable?.let { mainHandler.removeCallbacks(it) }
         val r = object : Runnable {
@@ -247,6 +366,26 @@ class OverlayService : Service() {
             OverlayState.TUCKED -> applyTucked(true)
         }
         refreshEvents()
+    }
+
+    // ------------------------------------------------------------------
+    // Pinning
+    // ------------------------------------------------------------------
+
+    /** Pin/unpin a block; the key persists in SharedPreferences. */
+    private fun handlePinToggle(pinKey: String) {
+        val view = overlayView ?: return
+        val pinned = Prefs.getPinnedEventKeys(this).toMutableSet()
+        val added = if (pinned.contains(pinKey)) {
+            pinned.remove(pinKey)
+            false
+        } else {
+            pinned.add(pinKey)
+            true
+        }
+        Prefs.setPinnedEventKeys(this, pinned)
+        view.setPinnedKeys(pinned)
+        Log.d(TAG, "Pin toggled (added=$added): $pinKey; total pinned=${pinned.size}")
     }
 
     // ------------------------------------------------------------------
@@ -624,7 +763,10 @@ class OverlayService : Service() {
 
         private const val CHANNEL_ID = "dayfloat_overlay_channel"
         private const val NOTIFICATION_ID = 42
+        /** Safety-net poll (also the fallback if an OEM suppresses observers). */
         private const val TICK_MS = 60_000L
+        /** Debounce window for Calendar Storage change notifications. */
+        private const val OBSERVER_DEBOUNCE_MS = 800L
         private const val TUCK_DELAY_MS = 3_000L
 
         private const val CORNER_TOP_LEFT = 0
