@@ -64,10 +64,15 @@ object CalendarReader {
     }
 
     /**
-     * Lists every calendar available locally on the device. Returns an
-     * empty list when permission is missing or the provider is
-     * unavailable; never throws. Deliberately does NOT filter by
-     * IS_PRIMARY so secondary and synced calendars on tablets appear.
+     * Lists every calendar available locally on the device. Queries
+     * [CalendarContract.Calendars.CONTENT_URI] with selection = null and
+     * selectionArgs = null, and deliberately does NOT filter by VISIBLE,
+     * SYNC_EVENTS, IS_PRIMARY or OWNER_ACCOUNT, so every single raw row
+     * in Android's Calendar Storage is returned - Google accounts,
+     * "PC sync", device/local calendars, subscribed calendars,
+     * hidden calendars, everything. Returns an empty list only when
+     * permission is missing or the provider is unavailable; never
+     * throws.
      */
     fun queryCalendars(context: Context): List<DeviceCalendar> {
         val calendars = ArrayList<DeviceCalendar>()
@@ -118,11 +123,15 @@ object CalendarReader {
     }
 
     /**
-     * Queries every occurrence overlapping [dayStartMillis, dayEndMillis),
-     * restricted to [selectedCalendarIds] when that set is non-null. An
-     * empty non-null set means the user unchecked every calendar, so no
-     * events are returned. Returns an empty list when permission is
-     * missing or the provider is unavailable; never throws.
+     * Queries every occurrence overlapping [dayStartMillis, dayEndMillis)
+     * from [CalendarContract.Instances], restricted to
+     * [selectedCalendarIds] when that set is non-null. The selection is
+     * ONLY the CALENDAR_ID IN (...) clause - it deliberately does NOT
+     * filter by VISIBLE = 1 (or by SYNC_EVENTS / IS_PRIMARY), so events
+     * on calendars marked hidden or non-primary still show up. An empty
+     * non-null set means the user unchecked every calendar, so no events
+     * are returned. Returns an empty list when permission is missing or
+     * the provider is unavailable; never throws.
      */
     fun queryTodayEvents(
         context: Context,

@@ -21,6 +21,13 @@
     <string name="master_desc">Starts the floating day view on top of any app</string>
     <string name="calendars_section_title">Calendars to show</string>
     <string name="calendars_section_desc">Choose which device calendars appear on the floating timeline. All are selected by default.</string>
+    <string name="btn_refresh_calendars">Refresh</string>
+    <string name="calendars_count_checking">Counting calendars...</string>
+    <string name="calendars_count_no_permission">Calendar access needed to find calendars</string>
+    <plurals name="calendars_found">
+        <item quantity="one">Found %d calendar</item>
+        <item quantity="other">Found %d calendars</item>
+    </plurals>
     <string name="appearance_section_title">Floating card size</string>
     <string name="slider_opacity">Background opacity</string>
     <string name="slider_width">Width</string>
