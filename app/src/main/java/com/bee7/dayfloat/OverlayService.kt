@@ -41,14 +41,21 @@ import kotlin.math.roundToInt
  * The window is a pure TYPE_APPLICATION_OVERLAY: no Activity and no
  * Picture-in-Picture is ever launched for the floating view.
  *
- * Instant offline auto-refresh: a ContentObserver on
- * [CalendarContract.CONTENT_URI] (notifyForDescendants) reloads the
- * timeline whenever any app updates local Calendar Storage (block
- * shifts, title/color changes, additions, deletions), debounced 800 ms.
- * A 60 s fallback tick covers OEM builds (e.g. Lenovo ZUI) that
- * suppress observer callbacks, and ACTION_DATE_CHANGED /
- * ACTION_TIMEZONE_CHANGED broadcasts handle day rollover and travel.
- * Everything runs locally through the CalendarProvider: no network.
+ * Data sources:
+ *  - Google Calendar (when connected and selected in [Prefs]): every 60 s
+ *    tick the day window is re-fetched through [GoogleCalendarClient]
+ *    (events endpoint, singleEvents + orderBy=startTime), with the last
+ *    successful fetch kept as the offline cache and the device calendar
+ *    provider as the final fallback.
+ *  - Local device provider (default/fallback): a ContentObserver on
+ *    [CalendarContract.CONTENT_URI] (notifyForDescendants) reloads the
+ *    timeline whenever any app updates local Calendar Storage (block
+ *    shifts, title/color changes, additions, deletions), debounced 800 ms.
+ *
+ * The 60 s safety-net tick covers OEM builds (e.g. Lenovo ZUI) that
+ * suppress observer callbacks and also acts as the Google poll interval;
+ * ACTION_DATE_CHANGED / ACTION_TIMEZONE_CHANGED broadcasts handle day
+ * rollover and travel. The notification carries a manual Refresh action.
  *
  * Pinning: long-pressing a block (or tapping a pill in the pinned
  * strip) toggles its pin; keys persist in SharedPreferences via
@@ -72,7 +79,7 @@ class OverlayService : Service() {
     private var tickRunnable: Runnable? = null
     private var positionAnimator: ValueAnimator? = null
 
-    // Calendar-storage change monitoring
+    // Calendar-storage change monitoring (local provider source)
     private var calendarObserver: ContentObserver? = null
     private var calendarReceiver: BroadcastReceiver? = null
     private var observerRefreshRunnable: Runnable? = null
@@ -104,8 +111,11 @@ class OverlayService : Service() {
         }
         if (overlayView == null) {
             showOverlay()
-        } else if (action == ACTION_REFRESH_PREFS) {
-            refreshForPrefsChange()
+        } else {
+            when (action) {
+                ACTION_REFRESH_PREFS -> refreshForPrefsChange()
+                ACTION_REFRESH -> refreshEvents()
+            }
         }
         return START_STICKY
     }
@@ -157,10 +167,7 @@ class OverlayService : Service() {
                 handlePinToggle(pinKey)
             }
         })
-        view.setEmptyMessage(
-            if (CalendarReader.hasCalendarPermission(this)) getString(R.string.empty_no_events)
-            else getString(R.string.empty_no_permission)
-        )
+        view.setEmptyMessage(emptyMessage())
 
         val params = WindowManager.LayoutParams(
             miniWidthPx(),
@@ -217,14 +224,26 @@ class OverlayService : Service() {
         }
     }
 
+    /** Empty-state text matching the active data source and permissions. */
+    private fun emptyMessage(): String = when {
+        Prefs.isGoogleSource(this) && GoogleAuth.isConnected(this) ->
+            getString(R.string.empty_no_events)
+        CalendarReader.hasCalendarPermission(this) ->
+            getString(R.string.empty_no_events)
+        else ->
+            getString(R.string.empty_no_permission)
+    }
+
     // ------------------------------------------------------------------
-    // Calendar storage monitoring (100% offline)
+    // Calendar storage monitoring (offline provider source)
     // ------------------------------------------------------------------
 
     /**
      * Registers the CalendarProvider ContentObserver and the local
-     * system-broadcast receiver. Everything runs against the on-device
-     * Calendar Storage; nothing here touches the network.
+     * system-broadcast receiver. The observer only matters for the local
+     * device-provider source, but it is harmless while the Google source
+     * is active (refreshes simply re-run the current source) and keeps
+     * the fallback instant when the user switches back offline.
      */
     private fun registerCalendarMonitoring() {
         if (calendarObserver == null && CalendarReader.hasCalendarPermission(this)) {
@@ -309,13 +328,11 @@ class OverlayService : Service() {
         val view = overlayView ?: return
         val startMillis = CalendarReader.startOfDay(System.currentTimeMillis())
         val endMillis = CalendarReader.endOfDay(startMillis)
-        val selection: Set<String>? =
-            if (Prefs.isCalendarsConfigured(this)) Prefs.getSelectedCalendarIds(this) else null
         Thread {
             val list = try {
-                CalendarReader.queryTodayEvents(this, startMillis, endMillis, selection)
+                fetchEventsForCurrentSource(startMillis, endMillis)
             } catch (t: Throwable) {
-                Log.w(TAG, "Calendar refresh failed", t)
+                Log.w(TAG, "Event refresh failed", t)
                 emptyList()
             }
             Log.d(TAG, "refreshEvents: ${list.size} event(s) for window $startMillis..$endMillis")
@@ -324,9 +341,62 @@ class OverlayService : Service() {
     }
 
     /**
+     * Fetches today's events from the active data source.
+     *
+     * Google Calendar (when selected and connected): live fetch first,
+     * then the cached last fetch, then the local provider - so the card
+     * still shows a timeline offline. The local device provider is the
+     * default and permanent fallback otherwise.
+     */
+    private fun fetchEventsForCurrentSource(
+        startMillis: Long,
+        endMillis: Long
+    ): List<CalendarReader.DayEvent> {
+        if (Prefs.isGoogleSource(this) && GoogleAuth.isConnected(this)) {
+            try {
+                val selection: Set<String>? =
+                    if (Prefs.isGoogleCalendarsConfigured(this)) {
+                        Prefs.getGoogleCalendarIds(this)
+                    } else {
+                        null
+                    }
+                val googleEvents = GoogleCalendarClient.fetchTodayEvents(
+                    this,
+                    startMillis,
+                    endMillis,
+                    selection
+                )
+                Log.d(TAG, "Google Calendar source: ${googleEvents.size} event(s)")
+                return googleEvents
+            } catch (t: Throwable) {
+                Log.w(TAG, "Google Calendar fetch failed - falling back", t)
+                val cached = GoogleCalendarClient.loadCachedEvents(this)
+                if (cached.isNotEmpty()) {
+                    Log.d(TAG, "Using cached Google events: ${cached.size} event(s)")
+                    return cached
+                }
+                Log.d(TAG, "No Google cache available - falling back to local provider")
+            }
+        }
+
+        // Local device provider (default + offline fallback).
+        val selection: Set<String>? =
+            if (Prefs.isCalendarsConfigured(this)) Prefs.getSelectedCalendarIds(this) else null
+        val localEvents = try {
+            CalendarReader.queryTodayEvents(this, startMillis, endMillis, selection)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Local calendar refresh failed", t)
+            emptyList()
+        }
+        Log.d(TAG, "Local provider source: ${localEvents.size} event(s)")
+        return localEvents
+    }
+
+    /**
      * Safety-net poll: even if an OEM build silently suppresses
      * ContentObserver callbacks, the timeline never lags more than a
-     * minute behind Calendar Storage.
+     * minute behind the active source. For the Google source this is the
+     * regular poll interval.
      */
     private fun scheduleTick() {
         tickRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -349,6 +419,7 @@ class OverlayService : Service() {
         val view = overlayView ?: return
         val lp = layoutParams ?: return
         view.applyBackgroundOpacity(Prefs.getOpacity(this))
+        view.setEmptyMessage(emptyMessage())
         if (!Prefs.isAutoTuck(this) && overlayState == OverlayState.TUCKED) {
             overlayState = OverlayState.BUBBLE
             view.animate().alpha(1f).setDuration(150L).start()
@@ -738,6 +809,12 @@ class OverlayService : Service() {
             Intent(this, MainActivity::class.java).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val refreshIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, OverlayService::class.java).setAction(ACTION_REFRESH),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val stopIntent = PendingIntent.getService(
             this,
             1,
@@ -750,6 +827,7 @@ class OverlayService : Service() {
             .setSmallIcon(R.drawable.ic_stat_dayfloat)
             .setOngoing(true)
             .setContentIntent(openIntent)
+            .addAction(0, getString(R.string.notif_action_refresh), refreshIntent)
             .addAction(0, getString(R.string.notif_action_stop), stopIntent)
             .build()
     }
@@ -760,10 +838,12 @@ class OverlayService : Service() {
         const val ACTION_START = "com.bee7.dayfloat.action.START"
         const val ACTION_STOP = "com.bee7.dayfloat.action.STOP"
         const val ACTION_REFRESH_PREFS = "com.bee7.dayfloat.action.REFRESH_PREFS"
+        /** Manual Refresh action from the running notification. */
+        const val ACTION_REFRESH = "com.bee7.dayfloat.action.REFRESH"
 
         private const val CHANNEL_ID = "dayfloat_overlay_channel"
         private const val NOTIFICATION_ID = 42
-        /** Safety-net poll (also the fallback if an OEM suppresses observers). */
+        /** Poll/safety-net interval (Google poll + OEM observer fallback). */
         private const val TICK_MS = 60_000L
         /** Debounce window for Calendar Storage change notifications. */
         private const val OBSERVER_DEBOUNCE_MS = 800L

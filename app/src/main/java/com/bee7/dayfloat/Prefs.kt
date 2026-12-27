@@ -7,7 +7,12 @@ import android.content.SharedPreferences
  * Small typed wrapper around SharedPreferences holding the floating card
  * geometry (background opacity, width, height), the auto-tuck toggle,
  * the last snapped corner, the set of device calendar IDs the user
- * wants to see on the timeline and the set of pinned event-block keys.
+ * wants to see on the timeline, the set of pinned event-block keys and
+ * the Google Calendar data source (OAuth tokens, calendar selection,
+ * offline event cache).
+ *
+ * Token values are only ever written or read here; they are never
+ * logged anywhere in the app.
  */
 object Prefs {
 
@@ -20,6 +25,32 @@ object Prefs {
     private const val KEY_SELECTED_CALENDARS = "selected_calendars"
     private const val KEY_CALENDARS_CONFIGURED = "calendars_configured"
     private const val KEY_PINNED_EVENTS = "pinned_event_keys"
+
+    // -----------------------------------------------------------------
+    // Google Calendar data source
+    // -----------------------------------------------------------------
+
+    /** Which timeline data source is active: [DATA_SOURCE_LOCAL] or [DATA_SOURCE_GOOGLE]. */
+    private const val KEY_DATA_SOURCE = "data_source"
+
+    // OAuth tokens. Values are secret: never log them.
+    private const val KEY_GOOGLE_ACCESS_TOKEN = "google_access_token"
+    private const val KEY_GOOGLE_REFRESH_TOKEN = "google_refresh_token"
+    private const val KEY_GOOGLE_TOKEN_EXPIRY = "google_token_expiry_ms"
+
+    // In-flight PKCE authorization request (state + code verifier).
+    private const val KEY_GOOGLE_PENDING_STATE = "google_pending_state"
+    private const val KEY_GOOGLE_PENDING_VERIFIER = "google_pending_verifier"
+
+    // The Google calendars the user selected in the picker.
+    private const val KEY_GOOGLE_CALENDAR_IDS = "google_calendar_ids"
+    private const val KEY_GOOGLE_CALENDARS_CONFIGURED = "google_calendars_configured"
+
+    // Offline caches: calendar id -> backgroundColor JSON, and the last
+    // successfully fetched Google event list as JSON.
+    private const val KEY_GOOGLE_CALENDAR_COLORS = "google_calendar_colors_json"
+    private const val KEY_GOOGLE_EVENTS_CACHE = "google_events_cache_json"
+    private const val KEY_GOOGLE_EVENTS_CACHE_TIME = "google_events_cache_time_ms"
 
     /** Background opacity range and default, in percent. */
     const val OPACITY_MIN = 20
@@ -35,6 +66,10 @@ object Prefs {
     const val HEIGHT_MIN = 160
     const val HEIGHT_MAX = 460
     const val HEIGHT_DEFAULT = 250
+
+    /** Data source values for [KEY_DATA_SOURCE]. */
+    const val DATA_SOURCE_LOCAL = "local"
+    const val DATA_SOURCE_GOOGLE = "google"
 
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
@@ -76,7 +111,7 @@ object Prefs {
     }
 
     // ------------------------------------------------------------------
-    // Calendar selection
+    // Calendar selection (device provider, offline fallback source)
     // ------------------------------------------------------------------
 
     /**
@@ -116,6 +151,123 @@ object Prefs {
 
     fun setPinnedEventKeys(context: Context, keys: Set<String>) {
         prefs(context).edit().putStringSet(KEY_PINNED_EVENTS, keys).apply()
+    }
+
+    // ------------------------------------------------------------------
+    // Data source
+    // ------------------------------------------------------------------
+
+    /** The active timeline data source; defaults to the offline device provider. */
+    fun getDataSource(context: Context): String =
+        prefs(context).getString(KEY_DATA_SOURCE, DATA_SOURCE_LOCAL) ?: DATA_SOURCE_LOCAL
+
+    fun isGoogleSource(context: Context): Boolean =
+        getDataSource(context) == DATA_SOURCE_GOOGLE
+
+    fun setDataSource(context: Context, source: String) {
+        val value = if (source == DATA_SOURCE_GOOGLE) DATA_SOURCE_GOOGLE else DATA_SOURCE_LOCAL
+        prefs(context).edit().putString(KEY_DATA_SOURCE, value).apply()
+    }
+
+    // ------------------------------------------------------------------
+    // Google OAuth tokens (secret: never logged)
+    // ------------------------------------------------------------------
+
+    fun getGoogleAccessToken(context: Context): String =
+        prefs(context).getString(KEY_GOOGLE_ACCESS_TOKEN, "") ?: ""
+
+    fun getGoogleRefreshToken(context: Context): String =
+        prefs(context).getString(KEY_GOOGLE_REFRESH_TOKEN, "") ?: ""
+
+    /** Epoch millis when the stored access token expires. */
+    fun getGoogleTokenExpiry(context: Context): Long =
+        prefs(context).getLong(KEY_GOOGLE_TOKEN_EXPIRY, 0L)
+
+    /** Persists the token triple; only [GoogleAuth] should call this. */
+    fun setGoogleTokens(context: Context, accessToken: String, refreshToken: String, expiryMillis: Long) {
+        prefs(context).edit()
+            .putString(KEY_GOOGLE_ACCESS_TOKEN, accessToken)
+            .putString(KEY_GOOGLE_REFRESH_TOKEN, refreshToken)
+            .putLong(KEY_GOOGLE_TOKEN_EXPIRY, expiryMillis)
+            .apply()
+    }
+
+    fun clearGoogleTokens(context: Context) {
+        prefs(context).edit()
+            .remove(KEY_GOOGLE_ACCESS_TOKEN)
+            .remove(KEY_GOOGLE_REFRESH_TOKEN)
+            .remove(KEY_GOOGLE_TOKEN_EXPIRY)
+            .apply()
+    }
+
+    // ------------------------------------------------------------------
+    // In-flight PKCE authorization request
+    // ------------------------------------------------------------------
+
+    fun setGooglePendingAuth(context: Context, state: String, verifier: String) {
+        prefs(context).edit()
+            .putString(KEY_GOOGLE_PENDING_STATE, state)
+            .putString(KEY_GOOGLE_PENDING_VERIFIER, verifier)
+            .apply()
+    }
+
+    fun getGooglePendingState(context: Context): String =
+        prefs(context).getString(KEY_GOOGLE_PENDING_STATE, "") ?: ""
+
+    fun getGooglePendingVerifier(context: Context): String =
+        prefs(context).getString(KEY_GOOGLE_PENDING_VERIFIER, "") ?: ""
+
+    fun clearGooglePendingAuth(context: Context) {
+        prefs(context).edit()
+            .remove(KEY_GOOGLE_PENDING_STATE)
+            .remove(KEY_GOOGLE_PENDING_VERIFIER)
+            .apply()
+    }
+
+    // ------------------------------------------------------------------
+    // Google calendar selection (picker)
+    // ------------------------------------------------------------------
+
+    /** The selected Google calendar IDs (the API resource id strings). */
+    fun getGoogleCalendarIds(context: Context): Set<String> =
+        prefs(context).getStringSet(KEY_GOOGLE_CALENDAR_IDS, emptySet()) ?: emptySet()
+
+    fun setGoogleCalendarIds(context: Context, ids: Set<String>) {
+        prefs(context).edit().putStringSet(KEY_GOOGLE_CALENDAR_IDS, ids).apply()
+    }
+
+    /** True once the Google picker ran at least once and a selection is persisted. */
+    fun isGoogleCalendarsConfigured(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_GOOGLE_CALENDARS_CONFIGURED, false)
+
+    fun setGoogleCalendarsConfigured(context: Context) {
+        prefs(context).edit().putBoolean(KEY_GOOGLE_CALENDARS_CONFIGURED, true).apply()
+    }
+
+    // ------------------------------------------------------------------
+    // Offline caches (calendar colors + last fetched events)
+    // ------------------------------------------------------------------
+
+    /** JSON object mapping Google calendar id -> backgroundColor hex string. */
+    fun getGoogleCalendarColorsJson(context: Context): String =
+        prefs(context).getString(KEY_GOOGLE_CALENDAR_COLORS, "") ?: ""
+
+    fun setGoogleCalendarColorsJson(context: Context, json: String) {
+        prefs(context).edit().putString(KEY_GOOGLE_CALENDAR_COLORS, json).apply()
+    }
+
+    /** JSON array of the last successfully fetched Google events. */
+    fun getGoogleEventsCacheJson(context: Context): String =
+        prefs(context).getString(KEY_GOOGLE_EVENTS_CACHE, "") ?: ""
+
+    fun getGoogleEventsCacheTime(context: Context): Long =
+        prefs(context).getLong(KEY_GOOGLE_EVENTS_CACHE_TIME, 0L)
+
+    fun setGoogleEventsCache(context: Context, json: String, timeMillis: Long) {
+        prefs(context).edit()
+            .putString(KEY_GOOGLE_EVENTS_CACHE, json)
+            .putLong(KEY_GOOGLE_EVENTS_CACHE_TIME, timeMillis)
+            .apply()
     }
 
     // ------------------------------------------------------------------

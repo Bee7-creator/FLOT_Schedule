@@ -7,3 +7,9 @@ build/
 captures/
 .externalNativeBuild/
 .cxx/
+
+# Signing keystores: CI decodes app/debug.keystore from the
+# KEYSTORE_BASE64 Actions secret; real keystores never enter VCS.
+app/debug.keystore
+*.keystore
+*.jks

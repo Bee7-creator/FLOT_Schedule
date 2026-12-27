@@ -39,6 +39,32 @@
     <string name="notif_title">DayFloat is running</string>
     <string name="notif_text">Your day-view timeline is floating on screen</string>
     <string name="notif_action_stop">Stop</string>
+    <string name="notif_action_refresh">Refresh</string>
     <string name="empty_no_events">No events today</string>
     <string name="empty_no_permission">Grant calendar access to see events</string>
+
+    <!-- Google Calendar picker -->
+    <string name="google_picker_title">Google Calendar</string>
+    <string name="google_status_connected">Connected</string>
+    <string name="google_status_disconnected">Not connected</string>
+    <string name="google_status_loading">Loading calendars...</string>
+    <string name="google_status_error">Could not load calendars - check your connection</string>
+    <string name="google_sign_in">Sign in with Google</string>
+    <string name="google_sign_out">Disconnect</string>
+    <string name="google_hint">Read-only access to your Google Calendar (calendar.readonly). Tokens stay on this device and are never logged.</string>
+    <string name="google_connected">Google Calendar connected</string>
+    <string name="google_disconnected">Google account disconnected</string>
+    <string name="google_no_browser">No browser available to open the sign-in page</string>
+    <string name="google_no_calendars">No calendars found on this account</string>
+    <string name="google_error_no_client">Missing Google OAuth client ID. Set DAYFLOAT_GOOGLE_CLIENT_ID in gradle.properties and rebuild.</string>
+
+    <!-- Google Calendar section on the main setup screen -->
+    <string name="google_section_title">Google Calendar</string>
+    <string name="google_section_desc">Use the calendars of a signed-in Google account (read-only) as the timeline source. The device calendar provider stays available as an offline fallback.</string>
+    <string name="google_main_status_connected">Signed in</string>
+    <string name="google_main_status_disconnected">Not signed in</string>
+    <string name="btn_google_connect">Connect</string>
+    <string name="btn_google_manage">Manage</string>
+    <string name="google_source_switch">Use Google Calendar</string>
+    <string name="btn_google_choose">Choose calendars</string>
 </resources>

@@ -34,6 +34,12 @@ import java.io.StringWriter
  * SharedPreferences via [Prefs]; every change notifies [OverlayService]
  * immediately so the floating card updates live.
  *
+ * Google Calendar: the Google card shows the sign-in state, a
+ * Connect/Manage button opening [CalendarPickerActivity] (sign-in +
+ * calendar picker), a Use Google Calendar switch for the data source and
+ * a Choose calendars shortcut. The device provider selector stays fully
+ * functional as the offline fallback source.
+ *
  * Every startup path is wrapped in a fail-safe handler: if anything in
  * the normal setup throws, the full stack trace is rendered in a
  * scrollable monospace TextView instead of crashing silently. This way
@@ -54,10 +60,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusOverlay: TextView
     private lateinit var statusCalendar: TextView
     private lateinit var statusNotifications: TextView
+    private lateinit var statusGoogle: TextView
     private lateinit var btnCalendar: MaterialButton
     private lateinit var btnNotifications: MaterialButton
+    private lateinit var btnGoogleConnect: MaterialButton
+    private lateinit var btnGoogleChoose: MaterialButton
     private lateinit var switchMaster: MaterialSwitch
     private lateinit var switchAutoTuck: MaterialSwitch
+    private lateinit var switchGoogleSource: MaterialSwitch
     private lateinit var btnRefreshCalendars: MaterialButton
     private lateinit var tvCalendarCount: TextView
     private lateinit var calendarsContainer: LinearLayout
@@ -85,10 +95,14 @@ class MainActivity : AppCompatActivity() {
         statusOverlay = findViewById(R.id.status_overlay)
         statusCalendar = findViewById(R.id.status_calendar)
         statusNotifications = findViewById(R.id.status_notifications)
+        statusGoogle = findViewById(R.id.tv_google_status)
         btnCalendar = findViewById(R.id.btn_calendar)
         btnNotifications = findViewById(R.id.btn_notifications)
+        btnGoogleConnect = findViewById(R.id.btn_google_connect)
+        btnGoogleChoose = findViewById(R.id.btn_google_choose)
         switchMaster = findViewById(R.id.switch_master)
         switchAutoTuck = findViewById(R.id.switch_auto_tuck)
+        switchGoogleSource = findViewById(R.id.switch_google_source)
         btnRefreshCalendars = findViewById(R.id.btn_refresh_calendars)
         tvCalendarCount = findViewById(R.id.tv_calendar_count)
         calendarsContainer = findViewById(R.id.calendar_list)
@@ -157,6 +171,8 @@ class MainActivity : AppCompatActivity() {
             notifyServicePrefsChanged()
         }
 
+        bindGoogleUi()
+
         bindSlider(
             sbOpacity,
             Prefs.OPACITY_MIN,
@@ -183,6 +199,58 @@ class MainActivity : AppCompatActivity() {
             Prefs.HEIGHT_DEFAULT - Prefs.HEIGHT_MIN,
             tvHeightValue
         ) { value -> "${value}dp" }
+    }
+
+    // ------------------------------------------------------------------
+    // Google Calendar source (sign-in + calendar choice)
+    // ------------------------------------------------------------------
+
+    private fun bindGoogleUi() {
+        btnGoogleConnect.setOnClickListener { openGooglePicker() }
+        btnGoogleChoose.setOnClickListener { openGooglePicker() }
+
+        switchGoogleSource.setOnCheckedChangeListener { _, checked ->
+            if (suppressSwitchCallback) return@setOnCheckedChangeListener
+            if (checked && !GoogleAuth.isConnected(this)) {
+                // Not signed in yet: revert the switch and open the
+                // picker, which drives the whole sign-in flow.
+                suppressSwitchCallback = true
+                switchGoogleSource.isChecked = false
+                suppressSwitchCallback = false
+                openGooglePicker()
+                return@setOnCheckedChangeListener
+            }
+            Prefs.setDataSource(
+                this,
+                if (checked) Prefs.DATA_SOURCE_GOOGLE else Prefs.DATA_SOURCE_LOCAL
+            )
+            notifyServicePrefsChanged()
+        }
+        refreshGoogleUi()
+    }
+
+    private fun openGooglePicker() {
+        startActivity(Intent(this, CalendarPickerActivity::class.java))
+    }
+
+    /** Mirrors the Google sign-in state into the setup card. */
+    private fun refreshGoogleUi() {
+        val connected = GoogleAuth.isConnected(this)
+        statusGoogle.text = getString(
+            if (connected) R.string.google_main_status_connected
+            else R.string.google_main_status_disconnected
+        )
+        statusGoogle.setTextColor(
+            getColor(if (connected) R.color.status_ok else R.color.on_surface_variant)
+        )
+        btnGoogleConnect.text = getString(
+            if (connected) R.string.btn_google_manage else R.string.btn_google_connect
+        )
+        btnGoogleChoose.isEnabled = connected
+        switchGoogleSource.isEnabled = connected
+        suppressSwitchCallback = true
+        switchGoogleSource.isChecked = connected && Prefs.isGoogleSource(this)
+        suppressSwitchCallback = false
     }
 
     /**
@@ -420,6 +488,8 @@ class MainActivity : AppCompatActivity() {
             statusNotifications.setTextColor(getColor(R.color.status_ok))
             btnNotifications.text = getString(R.string.btn_ok)
         }
+
+        refreshGoogleUi()
     }
 
     private fun setStatus(view: TextView, granted: Boolean) {
