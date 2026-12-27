@@ -7,7 +7,9 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.provider.CalendarContract
 import android.util.Log
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
@@ -32,9 +34,15 @@ import java.util.TimeZone
  *  2. When Instances truly returns nothing, a direct
  *     [CalendarContract.Events] fallback runs, including a lightweight
  *     RRULE expansion (DAILY / WEEKLY / MONTHLY / YEARLY with INTERVAL,
- *     UNTIL, COUNT and weekly BYDAY) so recurring items still appear.
- *  3. Nothing is swallowed silently: every query logs its window,
- *     selected calendar IDs and row counts under the "DayFloat" tag.
+ *     UNTIL, COUNT and BYDAY / BYMONTHDAY) so recurring items still
+ *     appear.
+ *  3. A stale stored selection (calendar IDs that the provider re-issued
+ *     after an account removal / sync reset) is detected and recovered
+ *     instead of silently dropping every row.
+ *  4. Nothing is swallowed silently: every query logs its window,
+ *     selected calendar IDs and row counts under the "DayFloat" tag, and
+ *     the Events fallback logs a per-reason drop breakdown so a
+ *     "1980 raw, 0 usable" result names its cause immediately.
  */
 object CalendarReader {
 
@@ -85,6 +93,34 @@ object CalendarReader {
         listOf("travel", "flight", "train", "trip", "commute") to 0xFF78D9EC.toInt(),
         listOf("birthday", "party", "anniversary", "family") to 0xFFF6A6C9.toInt()
     )
+
+    /**
+     * Per-reason drop counters for the Events fallback. The summary is
+     * logged every refresh so "raw N, kept 0" always names the reason(s).
+     */
+    private class DropStats {
+        var calendarId = 0      // dropped: calendar not in the user's selection
+        var deleted = 0         // dropped: DELETED != 0 (pending provider deletion)
+        var cancelled = 0       // dropped: STATUS == CANCELED
+        var missingDtStart = 0  // dropped: DTSTART null or <= 0
+        var outOfWindow = 0     // dropped: does not overlap the queried day
+        var allDay = 0          // dropped: span >= 20h (all-day style)
+        var zeroLength = 0      // dropped: end <= begin after duration fix-ups
+        var rruleNoMatch = 0    // recurring rule expanded but no occurrence landed in the window
+        var rruleUnknown = 0    // unsupported FREQ; only the original occurrence was tried
+        var blankTitle = 0      // informational only: blank titles are KEPT as "Event"
+        var kept = 0
+
+        fun summary(): String =
+            "drops[calendarId=$calendarId, deleted=$deleted, cancelled=$cancelled, " +
+                "missingDtStart=$missingDtStart, outOfWindow=$outOfWindow, allDay=$allDay, " +
+                "zeroLength=$zeroLength, rruleNoMatch=$rruleNoMatch, rruleUnknown=$rruleUnknown] " +
+                "kept=$kept" +
+                (if (blankTitle > 0) " blankTitleKept=$blankTitle" else "")
+    }
+
+    /** One BYDAY entry: the weekday plus an optional nth-ordinal (2TU, -1FR). */
+    private data class ByDayEntry(val ordinal: Int?, val dayOfWeek: Int)
 
     data class DayEvent(
         val title: String,
@@ -200,6 +236,34 @@ object CalendarReader {
     }
 
     /**
+     * The set of calendar IDs currently present in the provider, or null
+     * when the query fails (stale-selection validation is then skipped).
+     */
+    private fun currentCalendarIds(context: Context): Set<Long>? {
+        if (!hasCalendarPermission(context)) return null
+        val ids = HashSet<Long>()
+        val cursor: Cursor? = try {
+            context.contentResolver.query(
+                CalendarContract.Calendars.CONTENT_URI,
+                arrayOf(CalendarContract.Calendars._ID),
+                null,
+                null,
+                null
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "currentCalendarIds: provider query threw", t)
+            null
+        }
+        cursor?.use { c ->
+            val idIdx = c.getColumnIndex(CalendarContract.Calendars._ID)
+            if (idIdx >= 0) {
+                while (c.moveToNext()) ids.add(c.getLong(idIdx))
+            }
+        }
+        return ids
+    }
+
+    /**
      * Queries every occurrence overlapping [dayStartMillis, dayEndMillis).
      * Restricted to [selectedCalendarIds] when that set is non-null; a
      * non-null EMPTY set means the user unchecked every calendar, so no
@@ -221,12 +285,34 @@ object CalendarReader {
             return emptyList()
         }
 
-        val allowedIds: Set<Long>? = selectedCalendarIds
+        var allowedIds: Set<Long>? = selectedCalendarIds
             ?.mapNotNull { it.toLongOrNull() }
             ?.toSet()
         if (selectedCalendarIds != null && (allowedIds == null || allowedIds.isEmpty())) {
             Log.w(TAG, "queryTodayEvents: selection $selectedCalendarIds has no numeric ids")
             return emptyList()
+        }
+
+        // Stale-selection guard: the provider RE-ISSUES calendar IDs when
+        // accounts are removed/re-added or sync is reset, so the stored
+        // selection can end up referencing IDs that no longer exist. If
+        // the stored selection matches none of the currently present IDs,
+        // every provider row would be dropped by the calendar filter and
+        // the card would stay empty forever. Recover by showing ALL
+        // calendars and say so loudly.
+        if (allowedIds != null) {
+            val presentIds = currentCalendarIds(context)
+            if (presentIds != null && presentIds.isNotEmpty() &&
+                allowedIds.none { it in presentIds }
+            ) {
+                Log.w(
+                    TAG,
+                    "queryTodayEvents: stored selection $allowedIds matches NONE of the " +
+                        "${presentIds.size} current calendar IDs $presentIds - stale selection " +
+                        "(account/sync reset?). Showing ALL calendars instead."
+                )
+                allowedIds = null
+            }
         }
 
         Log.d(
@@ -343,8 +429,12 @@ object CalendarReader {
      * Direct fallback query against [CalendarContract.Events] used when
      * the Instances virtual table comes back empty. Includes a lightweight
      * RRULE expansion (DAILY / WEEKLY / MONTHLY / YEARLY with INTERVAL,
-     * UNTIL, COUNT and weekly BYDAY) so recurring items still appear even
-     * though the provider is not asked to expand anything here.
+     * UNTIL, COUNT, BYDAY and BYMONTHDAY) so recurring items still appear
+     * even though the provider is not asked to expand anything here.
+     *
+     * Every dropped row is counted per reason and logged, and up to five
+     * raw rows are logged verbatim (calendar ID, title, DTSTART, RRULE)
+     * so "raw N, kept 0" can be diagnosed from a single logcat capture.
      */
     private fun queryEventsDirect(
         context: Context,
@@ -362,13 +452,16 @@ object CalendarReader {
             CalendarContract.Events.RRULE,
             CalendarContract.Events.CALENDAR_ID,
             CalendarContract.Events.CALENDAR_COLOR,
-            CalendarContract.Events.EVENT_COLOR
+            CalendarContract.Events.EVENT_COLOR,
+            CalendarContract.Events.STATUS,
+            CalendarContract.Events.DELETED
         )
 
         // Bound the history scan to the recurrence look-back window so a
         // daily event that started years ago is still expanded, while the
-        // query does not have to walk the entire provider.
-        val selection = "(DELETED=0) AND (DTSTART >= ?) AND (DTSTART <= ?)"
+        // query does not have to walk the entire provider. DELETED is NOT
+        // filtered in SQL so the drop counter can count it explicitly.
+        val selection = "(DTSTART >= ?) AND (DTSTART <= ?)"
         val selectionArgs = arrayOf(
             (dayStartMillis - RECURRENCE_LOOKBACK_MS).toString(),
             dayEndMillis.toString()
@@ -396,27 +489,75 @@ object CalendarReader {
             val calendarIdIdx = c.getColumnIndex(CalendarContract.Events.CALENDAR_ID)
             val calendarColorIdx = c.getColumnIndex(CalendarContract.Events.CALENDAR_COLOR)
             val eventColorIdx = c.getColumnIndex(CalendarContract.Events.EVENT_COLOR)
+            val statusIdx = c.getColumnIndex(CalendarContract.Events.STATUS)
+            val deletedIdx = c.getColumnIndex(CalendarContract.Events.DELETED)
 
+            val stats = DropStats()
+            val presentIds = sortedSetOf<Long>()
+            val sampleFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
             var rawRowCount = 0
+            var samples = 0
+
             while (c.moveToNext()) {
                 rawRowCount++
 
-                if (allowedCalendarIds != null && calendarIdIdx >= 0) {
-                    val calendarId = c.getLong(calendarIdIdx)
-                    if (calendarId !in allowedCalendarIds) continue
+                val calendarId = if (calendarIdIdx >= 0) c.getLong(calendarIdIdx) else 0L
+                presentIds.add(calendarId)
+
+                if (allowedCalendarIds != null && calendarId !in allowedCalendarIds) {
+                    stats.calendarId++
+                    continue
+                }
+
+                if (deletedIdx >= 0 && c.getInt(deletedIdx) != 0) {
+                    stats.deleted++
+                    continue
+                }
+
+                if (statusIdx >= 0 && !c.isNull(statusIdx) &&
+                    c.getInt(statusIdx) == CalendarContract.Events.STATUS_CANCELED
+                ) {
+                    stats.cancelled++
+                    continue
                 }
 
                 val begin = if (dtStartIdx >= 0 && !c.isNull(dtStartIdx)) c.getLong(dtStartIdx) else 0L
-                if (begin <= 0L) continue
+                if (begin <= 0L) {
+                    stats.missingDtStart++
+                    continue
+                }
+
                 val title = if (titleIdx >= 0) c.getString(titleIdx) ?: "" else ""
+                if (title.isBlank()) stats.blankTitle++
+
+                // Log the first few raw rows verbatim so the provider's
+                // actual data shape (DTSTART epoch, RRULE text, calendar
+                // IDs) is visible in logcat without extra tooling.
+                if (samples < 5) {
+                    samples++
+                    val sampleDtEnd = if (dtEndIdx >= 0 && !c.isNull(dtEndIdx)) c.getLong(dtEndIdx) else 0L
+                    val sampleRrule = if (rruleIdx >= 0) c.getString(rruleIdx)?.trim() ?: "" else ""
+                    Log.d(
+                        TAG,
+                        "queryEventsDirect: sample#$samples calId=$calendarId " +
+                            "title='${title.ifBlank { "<blank>" }}' " +
+                            "dtStart=${sampleFormat.format(Date(begin))} " +
+                            "dtEnd=${if (sampleDtEnd > 0) sampleFormat.format(Date(sampleDtEnd)) else "0"} " +
+                            "rrule='$sampleRrule'"
+                    )
+                }
 
                 val dtEnd = if (dtEndIdx >= 0 && !c.isNull(dtEndIdx)) c.getLong(dtEndIdx) else 0L
                 val durationText = if (durationIdx >= 0) c.getString(durationIdx) ?: "" else ""
-                val duration = when {
+                // Recurring events often have DTEND == null / 0; then use
+                // DURATION, and fall back to a 1h default. A parsed duration
+                // of <= 0 is floored to 1h so instant rows still render.
+                var duration = when {
                     dtEnd > begin -> dtEnd - begin
                     durationText.isNotBlank() -> parseDuration(durationText)
                     else -> HOUR_MS
                 }
+                if (duration <= 0L) duration = HOUR_MS
 
                 var color = 0
                 if (eventColorIdx >= 0) color = c.getInt(eventColorIdx)
@@ -425,25 +566,41 @@ object CalendarReader {
 
                 val rrule = if (rruleIdx >= 0) c.getString(rruleIdx)?.trim() ?: "" else ""
                 if (rrule.isEmpty()) {
-                    addIfRelevant(events, title, color, begin, begin + duration, dayStartMillis, dayEndMillis)
+                    addIfRelevant(events, title, color, begin, begin + duration, dayStartMillis, dayEndMillis, stats)
                 } else {
+                    val before = events.size
                     expandRecurring(
                         rrule, begin, duration, title, color,
-                        dayStartMillis, dayEndMillis, events
+                        dayStartMillis, dayEndMillis, events, stats
                     )
+                    if (events.size == before) stats.rruleNoMatch++
                 }
             }
+
             Log.d(
                 TAG,
-                "queryEventsDirect: provider returned $rawRowCount raw row(s), " +
-                    "${events.size} usable event(s)"
+                "queryEventsDirect: provider returned $rawRowCount raw row(s); " +
+                    "calendar IDs present=$presentIds; allowed=${allowedCalendarIds ?: "ALL"}"
             )
+            Log.d(TAG, "queryEventsDirect: ${events.size} usable event(s); ${stats.summary()}")
+            if (rawRowCount > 0 && events.isEmpty()) {
+                Log.w(
+                    TAG,
+                    "queryEventsDirect: ALL $rawRowCount raw row(s) dropped - ${stats.summary()} " +
+                        "allowed=${allowedCalendarIds ?: "ALL"} presentIds=$presentIds"
+                )
+            }
         }
         events.sortBy { it.begin }
         return events
     }
 
-    /** Shared structural filters: overlap with the day window and skip all-day style blocks. */
+    /**
+     * Shared structural filters for candidate occurrences: zero-length,
+     * overlap with the day window, all-day style blocks (>= 20h).
+     * Returns true when the occurrence was added so callers can
+     * attribute drops to [stats].
+     */
     private fun addIfRelevant(
         out: MutableList<DayEvent>,
         title: String,
@@ -451,19 +608,33 @@ object CalendarReader {
         begin: Long,
         end: Long,
         dayStartMillis: Long,
-        dayEndMillis: Long
-    ) {
-        if (end <= begin) return
-        if (end <= dayStartMillis || begin >= dayEndMillis) return
-        if (end - begin >= ALL_DAY_THRESHOLD_MS) return
+        dayEndMillis: Long,
+        stats: DropStats? = null
+    ): Boolean {
+        if (end <= begin) {
+            stats?.zeroLength++
+            return false
+        }
+        if (end <= dayStartMillis || begin >= dayEndMillis) {
+            stats?.outOfWindow++
+            return false
+        }
+        if (end - begin >= ALL_DAY_THRESHOLD_MS) {
+            stats?.allDay++
+            return false
+        }
         out.add(DayEvent(title.ifBlank { "Event" }, color, begin, end))
+        stats?.kept++
+        return true
     }
 
     /**
      * Minimal RRULE expansion. Supports FREQ = DAILY / WEEKLY / MONTHLY /
-     * YEARLY, INTERVAL, UNTIL, COUNT and BYDAY (for WEEKLY). Anything the
+     * YEARLY, INTERVAL, UNTIL, COUNT, weekly/daily BYDAY and MONTHLY
+     * BYDAY (with ordinals) / BYMONTHDAY (with negatives). Anything the
      * parser does not understand degrades gracefully: the rule's first
-     * occurrence is still shown as a single event.
+     * occurrence is still shown as a single event and counted as
+     * rruleUnknown.
      */
     private fun expandRecurring(
         rrule: String,
@@ -473,7 +644,8 @@ object CalendarReader {
         color: Int,
         dayStartMillis: Long,
         dayEndMillis: Long,
-        out: MutableList<DayEvent>
+        out: MutableList<DayEvent>,
+        stats: DropStats
     ) {
         val parts = HashMap<String, String>()
         for (piece in rrule.uppercase(Locale.US).split(";")) {
@@ -484,16 +656,19 @@ object CalendarReader {
         val freq = parts["FREQ"]
         if (freq.isNullOrEmpty() || freq !in setOf("DAILY", "WEEKLY", "MONTHLY", "YEARLY")) {
             // Unknown rule: at least surface the original occurrence.
-            addIfRelevant(out, title, color, dtstart, dtstart + duration, dayStartMillis, dayEndMillis)
+            stats.rruleUnknown++
+            addIfRelevant(out, title, color, dtstart, dtstart + duration, dayStartMillis, dayEndMillis, stats)
             return
         }
 
         val interval = parts["INTERVAL"]?.toIntOrNull()?.coerceAtLeast(1) ?: 1
         val until = parts["UNTIL"]?.let { parseRruleUntil(it) } ?: Long.MAX_VALUE
         val count = parts["COUNT"]?.toIntOrNull() ?: -1
-        val byDay = parts["BYDAY"]
+        val byDayEntries = parseByDay(parts["BYDAY"] ?: "")
+        val weeklyDays = byDayEntries.map { it.dayOfWeek }.toSet()
+        val byMonthDay = parts["BYMONTHDAY"]
             ?.split(',')
-            ?.mapNotNull { byDayToDayOfWeek(it) }
+            ?.mapNotNull { it.toIntOrNull() }
             ?.toSet()
             ?: emptySet()
 
@@ -507,26 +682,42 @@ object CalendarReader {
             if (candidate > until || candidate >= dayEndMillis) break
 
             val isOccurrence = when (freq) {
+                "DAILY" ->
+                    // "Every weekday" arrives as FREQ=DAILY;BYDAY=MO,TU,...
+                    weeklyDays.isEmpty() || cal.get(Calendar.DAY_OF_WEEK) in weeklyDays
                 "WEEKLY" ->
-                    if (byDay.isEmpty()) {
+                    if (weeklyDays.isEmpty()) {
                         true
                     } else {
-                        dayOfWeekOf(candidate) in byDay &&
+                        cal.get(Calendar.DAY_OF_WEEK) in weeklyDays &&
                             (((candidate - dtstart) / WEEK_MS).toInt() % interval == 0)
                     }
+                "MONTHLY" -> when {
+                    byMonthDay.isNotEmpty() -> monthDayMatches(cal, byMonthDay)
+                    byDayEntries.isNotEmpty() -> byDayEntries.any { entry ->
+                        cal.get(Calendar.DAY_OF_WEEK) == entry.dayOfWeek &&
+                            (entry.ordinal == null ||
+                                (if (entry.ordinal > 0) {
+                                    weekdayIndexFromStart(candidate) == entry.ordinal
+                                } else {
+                                    weekdayIndexFromEnd(candidate) == -entry.ordinal
+                                }))
+                    }
+                    else -> true
+                }
                 else -> true
             }
 
             if (isOccurrence) {
                 occurrences++
-                addIfRelevant(out, title, color, candidate, candidate + duration, dayStartMillis, dayEndMillis)
+                addIfRelevant(out, title, color, candidate, candidate + duration, dayStartMillis, dayEndMillis, stats)
                 if (count > 0 && occurrences >= count) break
             }
 
             when (freq) {
                 "DAILY" -> cal.add(Calendar.DAY_OF_YEAR, interval)
                 "WEEKLY" ->
-                    if (byDay.isEmpty()) cal.add(Calendar.WEEK_OF_YEAR, interval)
+                    if (weeklyDays.isEmpty()) cal.add(Calendar.WEEK_OF_YEAR, interval)
                     else cal.add(Calendar.DAY_OF_YEAR, 1)
                 "MONTHLY" -> cal.add(Calendar.MONTH, interval)
                 "YEARLY" -> cal.add(Calendar.YEAR, interval)
@@ -534,18 +725,29 @@ object CalendarReader {
         }
     }
 
-    /** Parses an RRULE UNTIL value (yyyyMMdd, yyyyMMddTHHmmss, optionally with Z). */
+    /**
+     * Parses an RRULE UNTIL value (yyyyMMdd, yyyyMMddTHHmmss, optionally
+     * with a trailing Z). Per RFC 5545 an UNTIL WITHOUT 'Z' is expressed
+     * in the event's local time, so it must NOT be read as UTC - reading
+     * it as UTC shifts the cutoff by the UTC offset (5.5h in India) and
+     * silently drops occurrences on the boundary day. A date-only UNTIL
+     * means that whole local day (23:59:59 local).
+     */
     private fun parseRruleUntil(raw: String): Long = try {
         val cleaned = raw.trim().uppercase(Locale.US).replace("-", "")
-        val datePart = cleaned.substringBefore('T')
-        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+        val isUtc = cleaned.endsWith("Z")
+        val body = if (isUtc) cleaned.dropLast(1) else cleaned
+        val datePart = body.substringBefore('T')
+        val cal =
+            if (isUtc) Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+            else Calendar.getInstance()
         cal.clear()
         cal.set(
             datePart.substring(0, 4).toInt(),
             datePart.substring(4, 6).toInt() - 1,
             datePart.substring(6, 8).toInt()
         )
-        val timePart = if (cleaned.contains('T')) cleaned.substringAfter('T').trimEnd('Z') else null
+        val timePart = if (body.contains('T')) body.substringAfter('T') else null
         if (timePart != null && timePart.length >= 6) {
             cal.set(Calendar.HOUR_OF_DAY, timePart.substring(0, 2).toInt())
             cal.set(Calendar.MINUTE, timePart.substring(2, 4).toInt())
@@ -559,6 +761,44 @@ object CalendarReader {
     } catch (t: Throwable) {
         Log.w(TAG, "parseRruleUntil: could not parse '$raw', ignoring UNTIL", t)
         Long.MAX_VALUE
+    }
+
+    /** Parses an RRULE BYDAY list ("MO,WE", "2TU,-1FR") into weekday + optional ordinal entries. */
+    private fun parseByDay(value: String): List<ByDayEntry> =
+        value.split(',')
+            .mapNotNull { token ->
+                val t = token.trim().uppercase(Locale.US)
+                if (t.length < 2) return@mapNotNull null
+                val day = byDayToDayOfWeek(t) ?: return@mapNotNull null
+                val ordText = t.dropLast(2)
+                val ordinal = when {
+                    ordText.isEmpty() -> null
+                    else -> ordText.toIntOrNull() ?: return@mapNotNull null
+                }
+                ByDayEntry(ordinal, day)
+            }
+
+    /** BYMONTHDAY match, supporting negative values (-1 = last day of the month). */
+    private fun monthDayMatches(cal: Calendar, byMonthDay: Set<Int>): Boolean {
+        val dom = cal.get(Calendar.DAY_OF_MONTH)
+        val lastDom = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+        return byMonthDay.any { md -> if (md > 0) md == dom else lastDom + md + 1 == dom }
+    }
+
+    /** 1st, 2nd, 3rd... occurrence of the candidate's weekday within its month. */
+    private fun weekdayIndexFromStart(millis: Long): Int {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = millis
+        return (cal.get(Calendar.DAY_OF_MONTH) - 1) / 7 + 1
+    }
+
+    /** Last, second-to-last... occurrence of the candidate's weekday within its month. */
+    private fun weekdayIndexFromEnd(millis: Long): Int {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = millis
+        val dom = cal.get(Calendar.DAY_OF_MONTH)
+        val lastDom = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+        return (lastDom - dom) / 7 + 1
     }
 
     private val DURATION_PATTERN =
@@ -593,12 +833,6 @@ object CalendarReader {
         "SA" -> Calendar.SATURDAY
         "SU" -> Calendar.SUNDAY
         else -> null
-    }
-
-    private fun dayOfWeekOf(millis: Long): Int {
-        val cal = Calendar.getInstance()
-        cal.timeInMillis = millis
-        return cal.get(Calendar.DAY_OF_WEEK)
     }
 
     /**
