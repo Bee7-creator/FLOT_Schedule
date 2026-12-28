@@ -327,8 +327,12 @@ class MainActivity : AppCompatActivity() {
         statusGoogle.text = getString(R.string.google_status_loading)
         statusGoogle.setTextColor(getColor(R.color.on_surface_variant))
         Thread {
-            val outcome: String
-            try {
+            // try/catch is used as an expression so `outcome` is a val
+            // assigned exactly once: Kotlin forbids assigning the same
+            // val in both the try and the catch block ("val cannot be
+            // reassigned"), so this is the idiomatic single-assignment
+            // form with identical behavior.
+            val outcome: String = try {
                 val startMillis = CalendarReader.startOfDay(System.currentTimeMillis())
                 val endMillis = CalendarReader.endOfDay(startMillis)
                 val selection: Set<String>? =
@@ -344,11 +348,11 @@ class MainActivity : AppCompatActivity() {
                     selection
                 )
                 notifyOverlayRefresh()
-                outcome = getString(R.string.google_refresh_ok, events.size)
+                getString(R.string.google_refresh_ok, events.size)
             } catch (t: Throwable) {
                 Log.w(TAG, "Online Google refresh failed", t)
                 val cached = GoogleCalendarClient.loadCachedEvents(this)
-                outcome = if (cached.isNotEmpty()) {
+                if (cached.isNotEmpty()) {
                     notifyOverlayRefresh()
                     getString(R.string.google_refresh_failed_cache, cached.size)
                 } else {
