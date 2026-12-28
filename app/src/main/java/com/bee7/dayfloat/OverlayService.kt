@@ -24,19 +24,33 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.WindowInsets
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
  * Foreground service (specialUse) that owns the floating overlay window.
  *
  * State machine:
- *  - MINI:   compact timeline card, snaps to any of the 4 corners.
- *  - BUBBLE: 48 dp icon shown after dragging the card to a screen edge.
+ *  - MINI:   compact timeline card, freely placeable anywhere on screen;
+ *            on release each axis softly springs to its nearest edge rail
+ *            when within the user's snap zone (parked at the dock margin).
+ *  - BUBBLE: 48 dp icon; reached by tapping the card (collapses in place)
+ *            and re-docks to the left/right rail on release.
  *  - TUCKED: bubble pushed halfway off-screen at 55% opacity after 3 s of
- *            inactivity (or when pushed against the edge); tap or pull
- *            inward to expand back to MINI.
+ *            inactivity (auto-tuck); tap or pull inward to expand back.
+ *
+ * Motion rules:
+ *  - Dragging tracks the pointer 1:1 with touch slop and never changes
+ *    state mid-drag (no magnets, no instant edge collapse).
+ *  - Taps only toggle expand/collapse AT THE CURRENT SPOT — never a snap.
+ *  - Dock springs run only on release, once past the snap-zone threshold.
+ *  - When the keyboard (IME) opens, the card shifts up by the minimal
+ *    occluded amount (or not at all if fully visible); when it closes,
+ *    the pre-keyboard position is restored unless the user moved the card
+ *    meanwhile.
  *
  * The window is a pure TYPE_APPLICATION_OVERLAY: no Activity and no
  * Picture-in-Picture is ever launched for the floating view.
@@ -87,6 +101,9 @@ class OverlayService : Service() {
     private var dragLastX = 0f
     private var dragLastY = 0f
     private var dragAccumulatedInward = 0f
+
+    /** Y position before the keyboard opened (Int.MIN_VALUE = closed). */
+    private var preImeY = Int.MIN_VALUE
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -178,11 +195,24 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         )
         params.gravity = Gravity.TOP or Gravity.START
-        currentCorner = Prefs.getCorner(this).coerceIn(0, 3)
         overlayState = OverlayState.MINI
 
+        // Restore the last free position when there is one (the card
+        // reopens exactly where the user left it); the legacy corner
+        // heuristic only applies on the very first run.
         val bounds = currentBounds()
-        val pos = cornerPosition(bounds, currentCorner, params.width, params.height)
+        val saved = Prefs.getFreePosition(this)
+        val pos = if (saved != null) {
+            params.width = miniWidthPx()
+            params.height = miniHeightPx()
+            Pair(
+                saved.first.coerceIn(0, max(0, bounds.right - params.width)),
+                saved.second.coerceIn(0, max(0, bounds.bottom - params.height))
+            )
+        } else {
+            currentCorner = Prefs.getCorner(this).coerceIn(0, 3)
+            cornerPosition(bounds, currentCorner, params.width, params.height)
+        }
         params.x = pos.first
         params.y = pos.second
 
@@ -197,6 +227,14 @@ class OverlayService : Service() {
             stopSelf()
             return
         }
+        // IME avoidance: when the keyboard opens, shift the card up by the
+        // minimal occluded amount (it never teleports across the screen),
+        // and shift back once the keyboard closes — unless the user moved
+        // the card meanwhile.
+        view.setOnApplyWindowInsetsListener { v, insets ->
+            handleImeInsets(insets.getInsets(WindowInsets.Type.ime()))
+            insets
+        }
         view.post {
             recomputeInsets()
             reapplyCurrentPosition()
@@ -209,6 +247,7 @@ class OverlayService : Service() {
     private fun teardown() {
         unregisterCalendarMonitoring()
         cancelTuckTimer()
+        preImeY = Int.MIN_VALUE
         tickRunnable?.let { mainHandler.removeCallbacks(it) }
         tickRunnable = null
         positionAnimator?.cancel()
@@ -429,9 +468,11 @@ class OverlayService : Service() {
                 lp.width = miniWidthPx()
                 lp.height = miniHeightPx()
                 // Clamp the resized window inside the screen so it never
-                // ends up off-screen after a live size change.
+                // ends up off-screen after a live size change, then re-run
+                // the release-time docking rules so new margin/snap-zone
+                // slider values take effect immediately.
                 clampInside(currentBounds(), lp)
-                snapToNearestCorner(true)
+                dockAfterRelease()
             }
             OverlayState.BUBBLE -> snapBubbleToEdge(true)
             OverlayState.TUCKED -> applyTucked(true)
@@ -460,14 +501,19 @@ class OverlayService : Service() {
     }
 
     // ------------------------------------------------------------------
-    // Touch handling: drag, snap, collapse, tuck, expand
+    // Touch handling: drag, dock, collapse, tuck, expand
     // ------------------------------------------------------------------
 
+    /**
+     * Tap = expand/collapse toggle at the CURRENT spot, never a snap.
+     * MINI collapses to a bubble in place; BUBBLE/TUCKED expand to the
+     * card in place.
+     */
     private fun handleTap() {
         cancelTuckTimer()
         when (overlayState) {
-            OverlayState.MINI -> Unit
-            OverlayState.BUBBLE, OverlayState.TUCKED -> expandToMini(true)
+            OverlayState.MINI -> collapseToBubble()
+            OverlayState.BUBBLE, OverlayState.TUCKED -> expandToMini()
         }
     }
 
@@ -479,6 +525,11 @@ class OverlayService : Service() {
         dragAccumulatedInward = 0f
     }
 
+    /**
+     * 1:1 pointer tracking: every drag delta is applied directly to the
+     * window position (no magnets, no mid-drag state changes). Docking
+     * and tucking happen only on release, in [handleDragEnd].
+     */
     private fun handleDragMove(rawX: Float, rawY: Float) {
         val lp = layoutParams ?: return
         val bounds = currentBounds()
@@ -488,37 +539,18 @@ class OverlayService : Service() {
         dragLastY = rawY
 
         when (overlayState) {
-            OverlayState.MINI -> {
+            OverlayState.MINI, OverlayState.BUBBLE -> {
                 lp.x += dx.roundToInt()
                 lp.y += dy.roundToInt()
                 clampInside(bounds, lp)
                 updateWindow()
-                val leftReached = lp.x <= edgeSnapPx()
-                val rightReached = lp.x + lp.width >= bounds.right - edgeSnapPx()
-                if (leftReached || rightReached) {
-                    collapseToBubble(leftReached)
-                }
-            }
-            OverlayState.BUBBLE -> {
-                lp.x += dx.roundToInt()
-                lp.y += dy.roundToInt()
-                clampInside(bounds, lp)
-                updateWindow()
-                if (Prefs.isAutoTuck(this)) {
-                    val pushedLeft = lp.x <= edgeSnapPx()
-                    val pushedRight = lp.x + lp.width >= bounds.right - edgeSnapPx()
-                    if (pushedLeft || pushedRight) {
-                        tuckedOnLeft = pushedLeft
-                        startTucked(true)
-                    }
-                }
             }
             OverlayState.TUCKED -> {
                 // Pull toward the screen center expands back to the card.
                 val inward = if (tuckedOnLeft) dx else -dx
                 dragAccumulatedInward += inward
                 if (dragAccumulatedInward > dp(56f)) {
-                    expandToMini(true)
+                    expandToMini()
                     return
                 }
                 lp.y += dy.roundToInt()
@@ -528,45 +560,110 @@ class OverlayService : Service() {
         }
     }
 
+    /**
+     * Release = the only moment dock springs run. Each axis independently
+     * springs to its nearest edge rail if the card edge is within the
+     * user's snap zone; otherwise the card stays exactly where released.
+     */
     private fun handleDragEnd() {
         when (overlayState) {
-            OverlayState.MINI -> snapToNearestCorner(true)
+            OverlayState.MINI -> dockAfterRelease()
             OverlayState.BUBBLE -> snapBubbleToEdge(true)
             OverlayState.TUCKED -> Unit
         }
     }
 
-    private fun snapToNearestCorner(animate: Boolean) {
+    /**
+     * Soft edge-rail docking for the MINI card. Per-axis magnets: if the
+     * card's left/right edge is within the snap zone of that rail, X
+     * springs to the rail (parked at the user's dock margin); same for
+     * top/bottom on Y. Both axes can engage at once, so corners still
+     * exist — but only as the natural case of two rails both in range,
+     * never as a hard 4-way magnet. A snap zone of 0 keeps the card
+     * exactly where released (fully free placement).
+     */
+    private fun dockAfterRelease() {
+        val lp = layoutParams ?: return
+        val bounds = currentBounds()
+        val snapZone = snapZonePx()
+        var targetX = lp.x
+        var targetY = lp.y
+
+        if (snapZone > 0) {
+            val distLeft = lp.x
+            val distRight = bounds.right - (lp.x + lp.width)
+            val distTop = lp.y
+            val distBottom = bounds.bottom - (lp.y + lp.height)
+
+            if (distLeft <= distRight) {
+                if (distLeft <= snapZone) targetX = dockMarginX(bounds, lp, true)
+            } else if (distRight <= snapZone) {
+                targetX = dockMarginX(bounds, lp, false)
+            }
+            if (distTop <= distBottom) {
+                if (distTop <= snapZone) targetY = dockMarginY(bounds, lp, true)
+            } else if (distBottom <= snapZone) {
+                targetY = dockMarginY(bounds, lp, false)
+            }
+        }
+
+        // Keep the target on-screen even if the card is nearly as large
+        // as the display (it can be resized up to 320 x 460 dp).
+        val minX = edgeSnapPx()
+        val minY = statusBarInset + dp(4f).roundToInt()
+        targetX = targetX.coerceIn(
+            min(minX, bounds.right - lp.width),
+            max(minX, bounds.right - lp.width)
+        )
+        targetY = targetY.coerceIn(
+            min(minY, bounds.bottom - lp.height),
+            max(minY, bounds.bottom - lp.height)
+        )
+
+        Prefs.setFreePosition(this, targetX, targetY)
+        if (targetX != lp.x || targetY != lp.y) {
+            moveWindowTo(targetX, targetY, animate = true)
+        }
+    }
+
+    /** Docked X when parking on the left/right rail. */
+    private fun dockMarginX(bounds: Rect, lp: WindowManager.LayoutParams, left: Boolean): Int {
+        val margin = dockMarginPx()
+        return if (left) margin
+        else bounds.right - lp.width - margin
+    }
+
+    /** Docked Y when parking on the top/bottom rail. */
+    private fun dockMarginY(bounds: Rect, lp: WindowManager.LayoutParams, top: Boolean): Int {
+        val margin = dockMarginPx()
+        return if (top) max(dp(10f), statusBarInset + dp(6f)).roundToInt()
+        else bounds.bottom - lp.height -
+            max(dp(10f), navigationBarInset + dp(6f)).roundToInt()
+    }
+
+    /**
+     * Collapses the card into a bubble AT THE CURRENT SPOT (no jump to
+     * the edge); the bubble only re-docks to a rail on release or via the
+     * auto-tuck timer.
+     */
+    private fun collapseToBubble() {
+        val view = overlayView ?: return
         val lp = layoutParams ?: return
         val bounds = currentBounds()
         val centerX = lp.x + lp.width / 2
         val centerY = lp.y + lp.height / 2
-        currentCorner = when {
-            centerX < bounds.centerX() && centerY < bounds.centerY() -> CORNER_TOP_LEFT
-            centerX >= bounds.centerX() && centerY < bounds.centerY() -> CORNER_TOP_RIGHT
-            centerX < bounds.centerX() && centerY >= bounds.centerY() -> CORNER_BOTTOM_LEFT
-            else -> CORNER_BOTTOM_RIGHT
-        }
-        Prefs.setCorner(this, currentCorner)
-        val pos = cornerPosition(bounds, currentCorner, lp.width, lp.height)
-        moveWindowTo(pos.first, pos.second, animate)
-    }
-
-    private fun collapseToBubble(leftSide: Boolean) {
-        val view = overlayView ?: return
-        val lp = layoutParams ?: return
-        val bounds = currentBounds()
         overlayState = OverlayState.BUBBLE
         view.setMode(TimelineOverlayView.Mode.BUBBLE)
         view.animate().alpha(1f).setDuration(120L).start()
-        val oldCenterY = lp.y + lp.height / 2
         lp.width = bubbleSizePx()
         lp.height = bubbleSizePx()
-        lp.y = max(oldCenterY - lp.height / 2, statusBarInset + dp(4f).roundToInt())
-        lp.x = if (leftSide) dp(6f).roundToInt()
-        else bounds.right - lp.width - dp(6f).roundToInt()
+        lp.x = centerX - lp.width / 2
+        lp.y = centerY - lp.height / 2
+        clampInside(bounds, lp)
+        tuckedOnLeft = (lp.x + lp.width / 2) < bounds.centerX()
         view.invalidateOutline()
         updateWindow()
+        Prefs.setFreePosition(this, lp.x, lp.y)
         scheduleTuckTimer()
     }
 
@@ -626,7 +723,12 @@ class OverlayService : Service() {
         moveWindowTo(targetX, lp.y, animate)
     }
 
-    private fun expandToMini(animate: Boolean) {
+    /**
+     * Expands the bubble/tucked state back into the card AT THE CURRENT
+     * SPOT: the card keeps the bubble's visual center and is only clamped
+     * to stay on-screen. Never snaps to a corner.
+     */
+    private fun expandToMini() {
         cancelTuckTimer()
         val view = overlayView ?: return
         val lp = layoutParams ?: return
@@ -637,26 +739,32 @@ class OverlayService : Service() {
                 else bounds.right - dp(8f).roundToInt()
             else -> lp.x + lp.width / 2
         }
+        val centerY = lp.y + lp.height / 2
         overlayState = OverlayState.MINI
         view.setMode(TimelineOverlayView.Mode.MINI)
         view.animate().alpha(1f).setDuration(150L).start()
         lp.width = miniWidthPx()
         lp.height = miniHeightPx()
-        currentCorner = if (visibleCenterX < bounds.centerX()) {
-            if (lp.y + lp.height / 2 < bounds.centerY()) CORNER_TOP_LEFT else CORNER_BOTTOM_LEFT
-        } else {
-            if (lp.y + lp.height / 2 < bounds.centerY()) CORNER_TOP_RIGHT
-            else CORNER_BOTTOM_RIGHT
-        }
-        Prefs.setCorner(this, currentCorner)
-        val pos = cornerPosition(bounds, currentCorner, lp.width, lp.height)
+        lp.x = visibleCenterX - lp.width / 2
+        lp.y = centerY - lp.height / 2
+        clampInside(bounds, lp)
         view.invalidateOutline()
-        moveWindowTo(pos.first, pos.second, animate)
+        updateWindow()
+        Prefs.setFreePosition(this, lp.x, lp.y)
     }
 
     private fun reapplyCurrentPosition() {
+        val lp = layoutParams ?: return
+        val bounds = currentBounds()
         when (overlayState) {
-            OverlayState.MINI -> snapToNearestCorner(true)
+            // Free placement: a configuration change (rotation, density,
+            // IME reflow) only clamps the card back on-screen — it never
+            // re-docks or teleports anywhere.
+            OverlayState.MINI -> {
+                clampInside(bounds, lp)
+                updateWindow()
+                Prefs.setFreePosition(this, lp.x, lp.y)
+            }
             OverlayState.BUBBLE -> snapBubbleToEdge(false)
             OverlayState.TUCKED -> applyTucked(false)
         }
@@ -666,6 +774,55 @@ class OverlayService : Service() {
     // Window positioning helpers
     // ------------------------------------------------------------------
 
+    private fun dockMarginPx(): Int = dp(Prefs.getDockMarginDp(this).toFloat()).roundToInt()
+
+    private fun snapZonePx(): Int = dp(Prefs.getSnapZoneDp(this).toFloat()).roundToInt()
+
+    /**
+     * IME occlusion handling for the floating window. Overlay windows are
+     * never resized by the keyboard, so occlusion is computed from the
+     * IME insets: the card only moves when its bottom edge actually sits
+     * under the keyboard, and then only by the minimal amount needed.
+     * When the keyboard closes, the pre-keyboard position is restored
+     * unless the user dragged the card in the meantime (that position
+     * then simply becomes the new resting spot).
+     */
+    private fun handleImeInsets(ime: android.graphics.Insets) {
+        val lp = layoutParams ?: return
+        val view = overlayView ?: return
+        if (view.isUserDragging) return
+        val bounds = currentBounds()
+        val minY = statusBarInset + dp(4f).roundToInt()
+        val maxY = bounds.bottom - lp.height -
+            max(dp(4f).roundToInt(), navigationBarInset)
+        if (ime.bottom > 0) {
+            val keyboardTop = bounds.bottom - ime.bottom
+            val cardBottom = lp.y + lp.height
+            // Small breathing gap between the card and the keyboard.
+            if (cardBottom + dp(8f) > keyboardTop) {
+                if (preImeY == Int.MIN_VALUE) preImeY = lp.y
+                val targetY = max(minY, (keyboardTop - dp(8f) - lp.height).roundToInt())
+                    .coerceAtMost(max(minY, maxY))
+                if (abs(targetY - lp.y) > 1) {
+                    Log.d(TAG, "IME occludes card: shifting up minimally by ${lp.y - targetY}px")
+                    moveWindowTo(lp.x, targetY, animate = true)
+                }
+            }
+        } else if (preImeY != Int.MIN_VALUE) {
+            val restore = preImeY
+            preImeY = Int.MIN_VALUE
+            val targetY = restore.coerceIn(minY, max(minY, maxY))
+            if (abs(targetY - lp.y) > 1) {
+                moveWindowTo(lp.x, targetY, animate = true)
+            }
+        }
+    }
+
+    /**
+     * Moves the window with a soft spring settle (underdamped, slight
+     * overshoot) instead of a hard jump; used for release-time docking,
+     * IME avoidance and bubble/tuck transitions. Zero distance is a no-op.
+     */
     private fun moveWindowTo(targetX: Int, targetY: Int, animate: Boolean) {
         val lp = layoutParams ?: return
         positionAnimator?.cancel()
@@ -678,9 +835,22 @@ class OverlayService : Service() {
         }
         val startX = lp.x
         val startY = lp.y
+        val distPx = hypot(
+            (targetX - startX).toFloat(),
+            (targetY - startY).toFloat()
+        )
+        if (distPx < 1.5f) {
+            lp.x = targetX
+            lp.y = targetY
+            updateWindow()
+            return
+        }
+        // Longer travel = a bit more settle time, capped so flicks still
+        // feel snappy.
+        val duration = (260f + 220f * (distPx / dp(600f)).coerceIn(0f, 1f)).roundToInt().toLong()
         positionAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 220L
-            interpolator = DecelerateInterpolator()
+            this.duration = duration
+            interpolator = SpringInterpolator()
             addUpdateListener { anim ->
                 val t = anim.animatedValue as Float
                 lp.x = (startX + (targetX - startX) * t).roundToInt()
@@ -783,6 +953,26 @@ class OverlayService : Service() {
 
     private fun dp(value: Float): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
+
+    /**
+     * Underdamped spring response over normalized time: approaches 1 with
+     * a slight overshoot and settles with no lingering jitter, giving
+     * release-time docking its soft, physical feel.
+     */
+    private class SpringInterpolator(
+        private val damping: Float = 0.72f,
+        private val frequency: Float = 10.5f
+    ) : android.animation.TimeInterpolator {
+        override fun getInterpolation(input: Float): Float {
+            if (input <= 0f) return 0f
+            if (input >= 1f) return 1f
+            val damped = kotlin.math.exp(-damping * frequency * input)
+            val oscillation = kotlin.math.cos(
+                frequency * kotlin.math.sqrt(1f - damping * damping) * input
+            )
+            return (1f - damped * oscillation).coerceIn(0f, 1f)
+        }
+    }
 
     // ------------------------------------------------------------------
     // Notification (silent, low priority)

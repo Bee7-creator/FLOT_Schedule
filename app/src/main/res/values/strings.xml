@@ -32,6 +32,9 @@
     <string name="slider_opacity">Background opacity</string>
     <string name="slider_width">Width</string>
     <string name="slider_height">Height</string>
+    <string name="slider_dock_margin">Edge dock margin</string>
+    <string name="slider_snap_zone">Edge snap zone (0 = free placement)</string>
+    <string name="snap_zone_free">Free</string>
     <string name="autotuck_title">Auto-tuck bubble</string>
     <string name="autotuck_desc">Tuck the bubble halfway off-screen after 3 seconds of inactivity</string>
     <string name="notif_channel_name">DayFloat overlay</string>

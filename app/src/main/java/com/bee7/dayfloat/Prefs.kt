@@ -22,6 +22,10 @@ object Prefs {
     private const val KEY_WIDTH_DP = "card_width_dp"
     private const val KEY_HEIGHT_DP = "card_height_dp"
     private const val KEY_AUTO_TUCK = "auto_tuck"
+    private const val KEY_DOCK_MARGIN_DP = "dock_margin_dp"
+    private const val KEY_SNAP_ZONE_DP = "snap_zone_dp"
+    private const val KEY_FREE_X = "free_x"
+    private const val KEY_FREE_Y = "free_y"
     private const val KEY_SELECTED_CALENDARS = "selected_calendars"
     private const val KEY_CALENDARS_CONFIGURED = "calendars_configured"
     private const val KEY_PINNED_EVENTS = "pinned_event_keys"
@@ -71,6 +75,24 @@ object Prefs {
     const val HEIGHT_MAX = 460
     const val HEIGHT_DEFAULT = 250
 
+    /**
+     * Distance the card parks from an edge rail when docking, in dp.
+     * 0 parks the card flush against the edge.
+     */
+    const val DOCK_MARGIN_MIN = 0
+    const val DOCK_MARGIN_MAX = 48
+    const val DOCK_MARGIN_DEFAULT = 14
+
+    /**
+     * Release dead-zone for edge-rail docking, in dp: after a drag ends,
+     * each axis springs to its nearest rail only when the card edge is
+     * closer than this to that rail. 0 disables snapping entirely
+     * (fully free placement).
+     */
+    const val SNAP_ZONE_MIN = 0
+    const val SNAP_ZONE_MAX = 96
+    const val SNAP_ZONE_DEFAULT = 32
+
     /** Data source values for [KEY_DATA_SOURCE]. */
     const val DATA_SOURCE_LOCAL = "local"
     const val DATA_SOURCE_GOOGLE = "google"
@@ -101,6 +123,26 @@ object Prefs {
 
     fun setHeightDp(context: Context, heightDp: Int) {
         prefs(context).edit().putInt(KEY_HEIGHT_DP, heightDp.coerceIn(HEIGHT_MIN, HEIGHT_MAX)).apply()
+    }
+
+    // ------------------------------------------------------------------
+    // Docking (free placement + soft edge-rail snapping)
+    // ------------------------------------------------------------------
+
+    fun getDockMarginDp(context: Context): Int =
+        prefs(context).getInt(KEY_DOCK_MARGIN_DP, DOCK_MARGIN_DEFAULT)
+            .coerceIn(DOCK_MARGIN_MIN, DOCK_MARGIN_MAX)
+
+    fun setDockMarginDp(context: Context, dp: Int) {
+        prefs(context).edit().putInt(KEY_DOCK_MARGIN_DP, dp.coerceIn(DOCK_MARGIN_MIN, DOCK_MARGIN_MAX)).apply()
+    }
+
+    fun getSnapZoneDp(context: Context): Int =
+        prefs(context).getInt(KEY_SNAP_ZONE_DP, SNAP_ZONE_DEFAULT)
+            .coerceIn(SNAP_ZONE_MIN, SNAP_ZONE_MAX)
+
+    fun setSnapZoneDp(context: Context, dp: Int) {
+        prefs(context).edit().putInt(KEY_SNAP_ZONE_DP, dp.coerceIn(SNAP_ZONE_MIN, SNAP_ZONE_MAX)).apply()
     }
 
     // ------------------------------------------------------------------
@@ -300,5 +342,21 @@ object Prefs {
 
     fun setCorner(context: Context, corner: Int) {
         prefs(context).edit().putInt(KEY_CORNER, corner).apply()
+    }
+
+    /**
+     * The last free (or docked) window position in pixels relative to the
+     * top-left of the display, or null if the card has never been placed
+     * yet (first run falls back to the legacy corner heuristic).
+     */
+    fun getFreePosition(context: Context): Pair<Int, Int>? {
+        val p = prefs(context)
+        val x = p.getInt(KEY_FREE_X, Int.MIN_VALUE)
+        val y = p.getInt(KEY_FREE_Y, Int.MIN_VALUE)
+        return if (x == Int.MIN_VALUE || y == Int.MIN_VALUE) null else Pair(x, y)
+    }
+
+    fun setFreePosition(context: Context, x: Int, y: Int) {
+        prefs(context).edit().putInt(KEY_FREE_X, x).putInt(KEY_FREE_Y, y).apply()
     }
 }
