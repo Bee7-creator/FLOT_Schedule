@@ -10,8 +10,6 @@
     <string name="perm_calendar_desc">Reads today\u0027s events from your device calendar</string>
     <string name="perm_notifications_title">Notifications</string>
     <string name="perm_notifications_desc">Shows a silent status notification while the overlay runs</string>
-    <string name="permissions_header_expand">Show permission rows</string>
-    <string name="permissions_header_collapse">Hide permission rows</string>
     <string name="status_checking">Checking...</string>
     <string name="status_granted">Granted</string>
     <string name="status_not_granted">Not granted</string>
@@ -82,10 +80,6 @@
     <string name="btn_google_manage">Manage</string>
     <string name="google_source_switch">Use Google Calendar</string>
     <string name="btn_google_choose">Choose calendars</string>
-    <string name="btn_google_refresh">Refresh now</string>
-    <string name="google_refresh_ok">Refreshed %1$d event(s) from Google Calendar</string>
-    <string name="google_refresh_failed_cache">Online refresh failed - showing %1$d cached event(s)</string>
-    <string name="google_refresh_failed">Online refresh failed: %1$s</string>
 
     <!-- Debug: sandbox label self-test (never touches the main calendar) -->
     <string name="btn_test_label">Test label color (sandbox)</string>

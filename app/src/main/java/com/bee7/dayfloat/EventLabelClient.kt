@@ -37,10 +37,9 @@ import java.util.concurrent.ConcurrentHashMap
  *    false / an empty snapshot, so normal event syncing is never broken.
  *
  * SANDBOX-FIRST: [SANDBOX_CALENDAR_ID] / [TEST_EVENT_ID] / [TEST_LABEL_UUID]
- * point at the test calendar and event and are used ONLY by the manual
- * self-test ([selfTestAgainstSandbox], wired to the debug button on the
- * setup screen). Regular sync targets the selected/main calendars via
- * [snapshotForCalendars], never the sandbox.
+ * point at the test calendar and event. Verify there first (see
+ * [selfTestAgainstSandbox] and [debugProbeSandbox]) before pointing anything
+ * at the main calendar.
  */
 object EventLabelClient {
 
@@ -60,12 +59,11 @@ object EventLabelClient {
     const val TEST_HEX = "#1e293b"
 
     /**
-     * Sandbox logcat probe during regular sync. Was used to verify
-     * connectivity against the SANDBOX calendar before going live; it is
-     * now disabled so label syncing targets the selected/main calendars
-     * only (see [snapshotForCalendars], called with the selected ids).
+     * When true, every sync also probes the SANDBOX calendar's label list and
+     * logs it, so connectivity can be verified in logcat (tag "DayFloat")
+     * before switching to the main calendar. Flip to false once verified.
      */
-    private const val PROBE_SANDBOX_IN_SYNC = false
+    private const val PROBE_SANDBOX_IN_SYNC = true
 
     private const val HTTP_TIMEOUT_MS = 15_000
     private const val MAX_REDIRECTS = 6
@@ -106,14 +104,10 @@ object EventLabelClient {
          * Resolves the color an event should be rendered with, or null when
          * the event carries no (resolvable) custom label. Checks explicit
          * event assignments from the web app first, then the event's
-         * top-level `eventLabelId` field (returned by Google with
-         * `eventLabelVersion=1`), then the event's extendedProperties for a
-         * labelId reference.
+         * extendedProperties for a labelId reference.
          */
         fun colorForEvent(eventId: String, item: JSONObject): Int? {
             if (eventId.isNotBlank()) colorByEventId[eventId]?.let { return it }
-            val topLevelLabelId = item.optString("eventLabelId", "")
-            if (topLevelLabelId.isNotBlank()) colorByLabelId[topLevelLabelId]?.let { return it }
             val ext = item.optJSONObject("extendedProperties") ?: return null
             for (scope in listOf("private", "shared")) {
                 val props = ext.optJSONObject(scope) ?: continue
@@ -314,7 +308,7 @@ object EventLabelClient {
     /**
      * Logs the sandbox calendar's label map once per sync run (see
      * [PROBE_SANDBOX_IN_SYNC]) so connectivity and the hex->id map can be
-     * verified from logcat. No-op while the probe is disabled.
+     * verified from logcat before switching to the main calendar.
      */
     fun debugProbeSandbox(context: Context) {
         if (!PROBE_SANDBOX_IN_SYNC) return
