@@ -80,4 +80,8 @@
     <string name="btn_google_manage">Manage</string>
     <string name="google_source_switch">Use Google Calendar</string>
     <string name="btn_google_choose">Choose calendars</string>
+
+    <!-- Debug: sandbox label self-test (never touches the main calendar) -->
+    <string name="btn_test_label">Test label color (sandbox)</string>
+    <string name="test_label_running">Testing sandbox label color...</string>
 </resources>

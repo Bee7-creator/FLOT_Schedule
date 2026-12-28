@@ -81,6 +81,13 @@ object EventLabelClient {
     class LabelWebAppException(message: String, val isAuth: Boolean) : IOException(message)
 
     /**
+     * Result of one sandbox self-test run. [success] is true only when the
+     * GET probe, the label map parse and both POST applies (by UUID and by
+     * hex) all worked. [message] carries either a summary or the error text.
+     */
+    class LabelSelfTestResult(val success: Boolean, val message: String)
+
+    /**
      * Immutable result of GET eventLabels for one calendar. All lookups are
      * null-safe; [isEmpty] marks a snapshot with nothing usable in it.
      */
@@ -320,15 +327,34 @@ object EventLabelClient {
     /**
      * Full manual self-test against the SANDBOX calendar and the test event:
      * GETs the label map, then applies the known test label by UUID and by
-     * hex. Logs every step; never throws. Safe to call repeatedly.
+     * hex. Returns a [LabelSelfTestResult] whose message carries either a
+     * summary or the concrete error text (HTTP status, auth page, ...).
+     * Logs every step; never throws. Safe to call repeatedly.
+     *
+     * Runs network calls on the caller's thread - call it from a background
+     * thread, never from the UI thread.
      */
-    fun selfTestAgainstSandbox(context: Context) {
+    fun selfTestAgainstSandbox(context: Context): LabelSelfTestResult {
         Log.i(TAG, "sandbox label self-test: start")
-        val snapshot = try {
-            fetchSnapshot(context, SANDBOX_CALENDAR_ID, forceRefresh = true)
+
+        // Raw GET probe first so real HTTP/auth errors surface verbatim
+        // (fetchSnapshot alone would silently fall back to the cache).
+        try {
+            requestJson(
+                "GET",
+                EXEC_URL + "?calendarId=" + URLEncoder.encode(SANDBOX_CALENDAR_ID, "UTF-8"),
+                null
+            )
         } catch (t: Throwable) {
-            Log.w(TAG, "self-test GET failed: ${t.message}")
-            EMPTY_SNAPSHOT
+            val error = t.message ?: t.javaClass.simpleName
+            Log.w(TAG, "self-test GET failed: $error")
+            return LabelSelfTestResult(false, "GET failed: $error")
+        }
+
+        val snapshot = fetchSnapshot(context, SANDBOX_CALENDAR_ID, forceRefresh = true)
+        if (snapshot.isEmpty) {
+            Log.w(TAG, "self-test: GET ok but no labels parsed from the payload")
+            return LabelSelfTestResult(false, "GET ok but no labels parsed from the web app payload")
         }
         Log.i(TAG, "self-test label map: ${snapshot.hexByLabelId}")
 
@@ -340,6 +366,13 @@ object EventLabelClient {
         )
         Log.i(TAG, "self-test result: applyByUuid=$byUuid applyByHex=$byHex")
         Log.i(TAG, "sandbox label self-test: done (check the event color in the sandbox calendar)")
+
+        val message = if (byUuid && byHex) {
+            "OK - ${snapshot.hexByLabelId.size} label(s); applied to test event by UUID and by hex"
+        } else {
+            "POST apply failed: byUuid=$byUuid byHex=$byHex"
+        }
+        return LabelSelfTestResult(byUuid && byHex, message)
     }
 
     // ------------------------------------------------------------------

@@ -19,6 +19,7 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -40,6 +41,12 @@ import java.io.StringWriter
  * a Choose calendars shortcut. The device provider selector stays fully
  * functional as the offline fallback source. OAuth sign-in failures are
  * surfaced as red status text in this card instead of failing silently.
+ *
+ * Debug: the Google card also carries a sandbox "Test label color"
+ * button that runs [EventLabelClient.selfTestAgainstSandbox] against the
+ * dedicated sandbox calendar and test event and reports the outcome as a
+ * Toast (PASS/FAIL + the error text, if any). It never touches the main
+ * calendar.
  *
  * Every startup path is wrapped in a fail-safe handler: if anything in
  * the normal setup throws, the full stack trace is rendered in a
@@ -236,6 +243,10 @@ class MainActivity : AppCompatActivity() {
         btnGoogleConnect.setOnClickListener { openGooglePicker() }
         btnGoogleChoose.setOnClickListener { openGooglePicker() }
 
+        findViewById<MaterialButton>(R.id.btn_test_label).setOnClickListener {
+            runLabelSelfTest()
+        }
+
         switchGoogleSource.setOnCheckedChangeListener { _, checked ->
             if (suppressSwitchCallback) return@setOnCheckedChangeListener
             if (checked && !GoogleAuth.isConnected(this)) {
@@ -258,6 +269,32 @@ class MainActivity : AppCompatActivity() {
 
     private fun openGooglePicker() {
         startActivity(Intent(this, CalendarPickerActivity::class.java))
+    }
+
+    /**
+     * Debug: runs the sandbox label self-test on a background thread
+     * (it performs network calls) and shows the outcome as a Toast on
+     * the UI thread: PASS/FAIL plus the error text, if any. Targets the
+     * sandbox calendar and test event only - never the main calendar.
+     */
+    private fun runLabelSelfTest() {
+        Toast.makeText(this, R.string.test_label_running, Toast.LENGTH_SHORT).show()
+        Thread {
+            val result = try {
+                EventLabelClient.selfTestAgainstSandbox(this)
+            } catch (t: Throwable) {
+                Log.w(TAG, "label self-test crashed", t)
+                EventLabelClient.LabelSelfTestResult(
+                    false,
+                    t.message ?: t.javaClass.simpleName
+                )
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val text = (if (result.success) "PASS: " else "FAIL: ") + result.message
+                Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+            }
+        }.start()
     }
 
     /**
