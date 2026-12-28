@@ -29,7 +29,6 @@ object Prefs {
     private const val KEY_SELECTED_CALENDARS = "selected_calendars"
     private const val KEY_CALENDARS_CONFIGURED = "calendars_configured"
     private const val KEY_PINNED_EVENTS = "pinned_event_keys"
-    private const val KEY_PERMISSIONS_EXPANDED = "permissions_expanded"
 
     // -----------------------------------------------------------------
     // Google Calendar data source
@@ -155,18 +154,6 @@ object Prefs {
 
     fun setAutoTuck(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_TUCK, enabled).apply()
-    }
-
-    // ------------------------------------------------------------------
-    // Settings UI state
-    // ------------------------------------------------------------------
-
-    /** Whether the collapsible Permissions section is expanded. */
-    fun isPermissionsExpanded(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_PERMISSIONS_EXPANDED, false)
-
-    fun setPermissionsExpanded(context: Context, expanded: Boolean) {
-        prefs(context).edit().putBoolean(KEY_PERMISSIONS_EXPANDED, expanded).apply()
     }
 
     // ------------------------------------------------------------------
