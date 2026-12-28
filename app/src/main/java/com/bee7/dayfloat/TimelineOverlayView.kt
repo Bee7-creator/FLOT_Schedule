@@ -34,8 +34,8 @@ import kotlin.math.roundToInt
  * MINI mode draws a translucent dark rounded card with three zones:
  *
  *  - a top drag-handle bar (grabber pill): dragging ONLY this bar moves
- *    the floating window around the screen (snap to corners, collapse
- *    to a bubble) via the service's window-drag handling;
+ *    the floating window around the screen (free placement with soft
+ *    edge-rail docking on release, handled by the service);
  *  - an optional pinned strip just below the bar, showing pinned blocks
  *    as compact pills sorted by start time (tap a pill to unpin);
  *  - a scrollable 24-hour timeline occupying the rest of the card:
@@ -51,8 +51,9 @@ import kotlin.math.roundToInt
  * service persists them via [Prefs].
  *
  * BUBBLE mode draws the compact 48 dp rounded-square icon; the entire
- * bubble surface drags the window, as before. The view is refreshed
- * every 60 seconds by an internal tick.
+ * bubble surface drags the window, as before. The view is refreshed on
+ * every wall-clock minute boundary by an internal tick, so the clock
+ * label and remaining-minutes countdown never drift.
  */
 class TimelineOverlayView(context: Context) : View(context) {
 
@@ -69,7 +70,6 @@ class TimelineOverlayView(context: Context) : View(context) {
     }
 
     companion object {
-        private const val TICK_MS = 60_000L
         private const val MILLIS_PER_HOUR = 3_600_000L
         private const val DAY_MS = 24L * MILLIS_PER_HOUR
         private const val VISIBLE_HOURS = 4.0f
@@ -135,9 +135,19 @@ class TimelineOverlayView(context: Context) : View(context) {
     private val tickRunnable = object : Runnable {
         override fun run() {
             invalidate()
-            tickHandler.postDelayed(this, TICK_MS)
+            tickHandler.postDelayed(this, msToNextMinuteBoundary())
         }
     }
+
+    /**
+     * Delay until the next wall-clock minute boundary, so the on-screen
+     * clock and the remaining-minutes countdown flip exactly when the
+     * system clock does instead of drifting on a fixed 60 s interval.
+     * Each tick re-derives the delay from the real clock, so scheduling
+     * jitter can never accumulate.
+     */
+    private fun msToNextMinuteBoundary(): Long =
+        60_000L - (System.currentTimeMillis() % 60_000L)
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = CARD_BACKGROUND
@@ -285,7 +295,7 @@ class TimelineOverlayView(context: Context) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        tickHandler.postDelayed(tickRunnable, TICK_MS)
+        tickHandler.postDelayed(tickRunnable, msToNextMinuteBoundary())
     }
 
     override fun onDetachedFromWindow() {
@@ -455,8 +465,9 @@ class TimelineOverlayView(context: Context) : View(context) {
 
         // Now-label geometry: the labels sit BELOW the line when there is
         // room (above it only when the line hugs the card bottom) and get
-        // a dark pill behind them. Event titles are suppressed while they
-        // would land inside the label band, so the two never overlap.
+        // a dark pill behind them. Event titles never get suppressed: a
+        // title whose usual spot would land inside the label band is
+        // shifted below the band instead, so both stay readable.
         val nowY = y(now)
         val nowVisible = nowY >= timelineTop - dp(20f) && nowY <= height + dp(20f)
         var labelBandTop = 0f
@@ -501,14 +512,28 @@ class TimelineOverlayView(context: Context) : View(context) {
                 canvas.drawCircle(contentRight - dp(9f), blockTop + dp(9f), dp(2.5f), pinDotPaint)
             }
 
-            // Tiny title text only when the block height allows it AND the
-            // title would not collide with the now-line label band, in a
-            // color chosen from the block's luminance so it is readable on
-            // both bright (yellow, light blue) and dark blocks.
-            val titleBaseline = blockTop + dp(13f)
-            if (blockBottom - blockTop >= dp(16f) &&
-                (!nowVisible || titleBaseline < labelBandTop || titleBaseline > labelBandBottom)
+            // Title row pinned at the top of the block's visible portion
+            // (blockTop is already clamped to the visible area) with a
+            // small top padding. If the now-line labels occupy that spot
+            // (the now line sits at the top of the active block), the
+            // title shifts below the label band instead of being hidden:
+            // the title is ALWAYS drawn when the block is tall enough,
+            // and the time pills never overlap it.
+            val titleMetrics = eventTitlePaint.fontMetrics
+            var titleBaseline = blockTop + dp(13f)
+            if (titleBaseline + titleMetrics.top < blockTop + dp(2f)) {
+                titleBaseline = blockTop + dp(2f) - titleMetrics.top
+            }
+            if (nowVisible &&
+                titleBaseline + titleMetrics.bottom > labelBandTop &&
+                titleBaseline + titleMetrics.top < labelBandBottom
             ) {
+                val shifted = labelBandBottom - titleMetrics.top + dp(3f)
+                if (shifted + titleMetrics.bottom <= blockBottom - dp(2f)) {
+                    titleBaseline = shifted
+                }
+            }
+            if (blockBottom - blockTop >= dp(16f)) {
                 val avail = rect.width() - dp(12f)
                 if (avail > sp(12f)) {
                     val darkText = ColorUtils.calculateLuminance(blockColor) > LUMINANCE_THRESHOLD
@@ -538,8 +563,8 @@ class TimelineOverlayView(context: Context) : View(context) {
         }
 
         // Crisp white now-line with a small dot on the left, clock time
-        // and remaining minutes drawn on dark pills that never collide
-        // with event titles.
+        // and remaining minutes drawn on dark pills; titles shift out of
+        // their way instead of disappearing (see the block loop above).
         if (nowVisible) {
             val labelBelow = nowY <= height - dp(20f)
             val labelBaseline = if (labelBelow) nowY + dp(14f) else nowY - dp(6f)
@@ -551,6 +576,8 @@ class TimelineOverlayView(context: Context) : View(context) {
             drawNowLabel(canvas, formatClock(now), lineStart + dp(10f), labelBaseline, Paint.Align.LEFT)
 
             runningEvent?.let { ev ->
+                // Recomputed straight from the event end every draw, so
+                // the countdown is always derived from the real clock.
                 val remainMin = ceil(max(0L, ev.end - now) / 60000.0).toInt()
                 drawNowLabel(canvas, "${remainMin}m left", lineEnd, labelBaseline, Paint.Align.RIGHT)
             }
