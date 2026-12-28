@@ -37,15 +37,18 @@ import kotlin.math.roundToInt
  *  - MINI:   compact timeline card, freely placeable anywhere on screen;
  *            on release each axis softly springs to its nearest edge rail
  *            when within the user's snap zone (parked at the dock margin).
- *  - BUBBLE: 48 dp icon; reached by tapping the card (collapses in place)
- *            and re-docks to the left/right rail on release.
+ *  - BUBBLE: 48 dp icon; reached by tapping the card, which collapses in
+ *            place and then auto-snaps (spring animation) to the nearest
+ *            screen corner - no manual swipe required.
  *  - TUCKED: bubble pushed halfway off-screen at 55% opacity after 3 s of
  *            inactivity (auto-tuck); tap or pull inward to expand back.
  *
  * Motion rules:
  *  - Dragging tracks the pointer 1:1 with touch slop and never changes
  *    state mid-drag (no magnets, no instant edge collapse).
- *  - Taps only toggle expand/collapse AT THE CURRENT SPOT — never a snap.
+ *  - Taps toggle expand/collapse: MINI collapses into a bubble that
+ *    auto-snaps to the nearest corner; expanding back to the card
+ *    happens at the bubble's spot - never a snap.
  *  - Dock springs run only on release, once past the snap-zone threshold.
  *  - When the keyboard (IME) opens, the card shifts up by the minimal
  *    occluded amount (or not at all if fully visible); when it closes,
@@ -58,9 +61,9 @@ import kotlin.math.roundToInt
  * Data sources:
  *  - Google Calendar (when connected and selected in [Prefs]): every 60 s
  *    tick the day window is re-fetched through [GoogleCalendarClient]
- *    (events endpoint, singleEvents + orderBy=startTime), with the last
- *    successful fetch kept as the offline cache and the device calendar
- *    provider as the final fallback.
+ *    (events endpoint, singleEvents + orderBy=startTime +
+ *    eventLabelVersion=1), with the last successful fetch kept as the
+ *    offline cache and the device calendar provider as the final fallback.
  *  - Local device provider (default/fallback): a ContentObserver on
  *    [CalendarContract.CONTENT_URI] (notifyForDescendants) reloads the
  *    timeline whenever any app updates local Calendar Storage (block
@@ -505,9 +508,9 @@ class OverlayService : Service() {
     // ------------------------------------------------------------------
 
     /**
-     * Tap = expand/collapse toggle at the CURRENT spot, never a snap.
-     * MINI collapses to a bubble in place; BUBBLE/TUCKED expand to the
-     * card in place.
+     * Tap = expand/collapse toggle. MINI collapses into a bubble that
+     * auto-snaps to the nearest corner; BUBBLE/TUCKED expand to the card
+     * at the bubble's spot, never a snap.
      */
     private fun handleTap() {
         cancelTuckTimer()
@@ -642,9 +645,12 @@ class OverlayService : Service() {
     }
 
     /**
-     * Collapses the card into a bubble AT THE CURRENT SPOT (no jump to
-     * the edge); the bubble only re-docks to a rail on release or via the
-     * auto-tuck timer.
+     * Collapses the card into a bubble and automatically snaps it (with
+     * the soft spring animation) to the nearest screen corner - no manual
+     * swipe required. The corner choice follows the card's current center
+     * so the bubble takes the shortest path; in landscape the top margin
+     * is reduced so the bubble can sit closer to the top edge (see
+     * [bubbleTopMargin]).
      */
     private fun collapseToBubble() {
         val view = overlayView ?: return
@@ -663,7 +669,20 @@ class OverlayService : Service() {
         tuckedOnLeft = (lp.x + lp.width / 2) < bounds.centerX()
         view.invalidateOutline()
         updateWindow()
-        Prefs.setFreePosition(this, lp.x, lp.y)
+
+        // Auto-snap: pick the corner nearest to the collapse spot and
+        // spring the bubble there.
+        val isTop = (lp.y + lp.height / 2) < bounds.centerY()
+        currentCorner = when {
+            tuckedOnLeft && isTop -> CORNER_TOP_LEFT
+            !tuckedOnLeft && isTop -> CORNER_TOP_RIGHT
+            tuckedOnLeft -> CORNER_BOTTOM_LEFT
+            else -> CORNER_BOTTOM_RIGHT
+        }
+        Prefs.setCorner(this, currentCorner)
+        val target = bubbleCornerPosition(bounds, currentCorner, lp.width)
+        moveWindowTo(target.first, target.second, animate = true)
+        Prefs.setFreePosition(this, target.first, target.second)
         scheduleTuckTimer()
     }
 
@@ -777,6 +796,36 @@ class OverlayService : Service() {
     private fun dockMarginPx(): Int = dp(Prefs.getDockMarginDp(this).toFloat()).roundToInt()
 
     private fun snapZonePx(): Int = dp(Prefs.getSnapZoneDp(this).toFloat()).roundToInt()
+
+    /**
+     * Top margin for bubble states. In landscape the status-bar clamp is
+     * dropped so the bubble can sit close to the top edge; in portrait
+     * the usual status-bar-aware margin applies.
+     */
+    private fun bubbleTopMargin(): Int {
+        val landscape =
+            resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        return if (landscape) dp(4f).roundToInt()
+        else max(dp(10f), statusBarInset + dp(6f)).roundToInt()
+    }
+
+    /** Parked position of the bubble at a corner (landscape-aware top margin). */
+    private fun bubbleCornerPosition(bounds: Rect, corner: Int, size: Int): Pair<Int, Int> {
+        val marginX = dp(6f).roundToInt()
+        val leftX = marginX
+        val rightX = bounds.right - size - marginX
+        val topY = bubbleTopMargin()
+        val bottomY = bounds.bottom - size -
+            max(dp(10f), navigationBarInset + dp(6f)).roundToInt()
+        val maxX = max(leftX, rightX)
+        val maxY = max(topY, bottomY)
+        return when (corner) {
+            CORNER_TOP_RIGHT -> Pair(rightX.coerceIn(0, maxX), topY)
+            CORNER_BOTTOM_LEFT -> Pair(leftX, bottomY.coerceIn(0, maxY))
+            CORNER_BOTTOM_RIGHT -> Pair(rightX.coerceIn(0, maxX), bottomY.coerceIn(0, maxY))
+            else -> Pair(leftX, topY)
+        }
+    }
 
     /**
      * IME occlusion handling for the floating window. Overlay windows are
@@ -915,8 +964,14 @@ class OverlayService : Service() {
         lp.y = lp.y.coerceIn(minY, max(minY, maxY))
     }
 
+    /**
+     * Vertical clamp for bubble/tucked states: keeps a reasonable
+     * bottom/navigation margin so the bubble stays reachable, but the top
+     * margin is landscape-aware ([bubbleTopMargin]) so the bubble can sit
+     * closer to the top edge in landscape.
+     */
     private fun clampVertical(bounds: Rect, lp: WindowManager.LayoutParams) {
-        val minY = statusBarInset + dp(4f).roundToInt()
+        val minY = bubbleTopMargin()
         val maxY = bounds.bottom - lp.height - max(dp(4f).roundToInt(), navigationBarInset)
         lp.y = lp.y.coerceIn(minY, max(minY, maxY))
     }

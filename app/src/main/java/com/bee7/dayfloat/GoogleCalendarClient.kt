@@ -23,13 +23,15 @@ import java.time.ZoneId
  *    backgroundColor in [Prefs] so event fetches can resolve colors
  *    without an extra request.
  *  - [fetchTodayEvents] reads the `events` endpoint per selected calendar
- *    with `singleEvents=true&orderBy=startTime&timeMin&timeMax`, follows
- *    `nextPageToken`, maps the official `colorId` 1-11 palette with a
- *    fallback to the calendar's `backgroundColor` (then to DayFloat's own
- *    keyword/hash palette), skips all-day style blocks and returns plain
- *    [CalendarReader.DayEvent]s so the overlay needs no changes.
- *    Additionally, custom event-label colors are resolved (best-effort) via
- *    [EventLabelClient] and take precedence over the standard palette.
+ *    with `singleEvents=true&orderBy=startTime&timeMin&timeMax` and
+ *    `eventLabelVersion=1` (so each event carries its `eventLabelId`),
+ *    follows `nextPageToken`, maps the official `colorId` 1-11 palette
+ *    with a fallback to the calendar's `backgroundColor` (then to
+ *    DayFloat's own keyword/hash palette), skips all-day style blocks and
+ *    returns plain [CalendarReader.DayEvent]s so the overlay needs no
+ *    changes. Additionally, custom event-label colors are loaded for the
+ *    selected calendars via [EventLabelClient] (id -> backgroundColor
+ *    map) and take precedence over the standard palette.
  *  - [loadCachedEvents] serves the last successful fetch as the offline
  *    fallback when the network is unavailable.
  */
@@ -44,6 +46,13 @@ object GoogleCalendarClient {
 
     /** Same rule as CalendarReader: blocks spanning >= 20h drown the mini timeline. */
     private const val ALL_DAY_THRESHOLD_MS = 20L * 60L * 60L * 1000L
+
+    /**
+     * `eventLabelVersion=1` on events.list makes Google return each event's
+     * custom label reference (`eventLabelId`), which is resolved against
+     * the [EventLabelClient] label map (label id -> backgroundColor).
+     */
+    private const val EVENT_LABEL_VERSION = 1
 
     /**
      * Official Google Calendar event colors (calendarId 1-11 from the
@@ -141,9 +150,11 @@ object GoogleCalendarClient {
      * on the account) between [dayStartMillis] and [dayEndMillis), and
      * persists them to the offline cache before returning.
      *
-     * Custom event-label colors are fetched from the Apps Script web app
-     * (best-effort: failures only log) and override the standard palette
-     * for events that carry a matching label.
+     * Custom event-label colors are loaded for the same selected calendars
+     * from the Apps Script web app ([EventLabelClient], id -> backgroundColor
+     * map; strictly best-effort: failures only log) and override the
+     * standard palette for events that carry a matching label (via the
+     * `eventLabelId` returned by Google thanks to `eventLabelVersion=1`).
      *
      * @throws IOException on missing token, network or HTTP failure -
      * callers fall back to [loadCachedEvents] / the device provider.
@@ -175,10 +186,11 @@ object GoogleCalendarClient {
             return emptyList()
         }
 
-        // Custom event-label colors (Apps Script web app). Strictly
-        // best-effort: [EventLabelClient] never throws here, so a broken or
-        // unauthorized web app only logs a warning and normal syncing with
-        // the standard colors continues exactly as before.
+        // Custom event-label colors (Apps Script web app) for exactly the
+        // selected calendars. Strictly best-effort: [EventLabelClient] never
+        // throws here, so a broken or unauthorized web app only logs a
+        // warning and normal syncing with the standard colors continues
+        // exactly as before.
         EventLabelClient.debugProbeSandbox(context)
         val labelSnapshot = EventLabelClient.snapshotForCalendars(context, ids)
 
@@ -201,6 +213,7 @@ object GoogleCalendarClient {
                     "&timeMin=$timeMin" +
                     "&timeMax=$timeMax" +
                     "&maxResults=$MAX_RESULTS" +
+                    "&eventLabelVersion=$EVENT_LABEL_VERSION" +
                     (pageToken?.let { "&pageToken=" + URLEncoder.encode(it, "UTF-8") } ?: "")
                 val json = try {
                     getJson(url, token)
@@ -242,8 +255,9 @@ object GoogleCalendarClient {
         val title = item.optString("summary", "").ifBlank { "Event" }
         val eventId = item.optString("id", "")
 
-        // Custom event-label color first (Apps Script web app), then the
-        // official per-event colorId, then the calendar backgroundColor,
+        // Custom event-label color first (resolved from the event's
+        // `eventLabelId` / extendedProperties against the label map), then
+        // the official per-event colorId, then the calendar backgroundColor,
         // then DayFloat's own deterministic keyword/hash fallback.
         val colorId = item.optString("colorId", "")
         val color = labelSnapshot.colorForEvent(eventId, item)
