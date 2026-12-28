@@ -12,12 +12,21 @@ import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 
 /**
+ * Label ids are matched trimmed + lowercased EVERYWHERE: the Apps Script
+ * payload builds the maps with normalized keys and every lookup (top-level
+ * `eventLabelId`, extendedProperties) normalizes the same way, so a
+ * "UUID" vs "uuid " style difference can never drop an upcoming block
+ * back to its colorId/calendar color.
+ */
+private fun normalizeLabelId(raw: String): String = raw.trim().lowercase()
+
+/**
  * Client for the custom event-label-color Apps Script web app.
  *
  * The web app exposes two operations:
  *
  *  1. GET  <execUrl>?calendarId=<calendarId>
- *       -> JSON {"eventLabels": [ {"id": "<uuid>", "backgroundColor": "#1e293b"}, ... ]}
+ *       -> JSON {"eventLabels": [{"id": "<uuid>", "backgroundColor": "#1e293b"}, ...]}
  *     Builds and caches a map of backgroundColor (hex) -> label id (UUID), plus
  *     any explicit per-event assignments the payload may carry.
  *
@@ -38,7 +47,7 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * SANDBOX-FIRST: [SANDBOX_CALENDAR_ID] / [TEST_EVENT_ID] / [TEST_LABEL_UUID]
  * point at the test calendar and event and are used ONLY by the manual
- * self-test ([selfTestAgainstSandbox], wired to the debug button on the
+ * self-test ([selfTestAgainstSandbox], wired to the debug section on the
  * setup screen). Regular sync targets the selected/main calendars via
  * [snapshotForCalendars], never the sandbox.
  */
@@ -90,8 +99,13 @@ object EventLabelClient {
     class LabelSelfTestResult(val success: Boolean, val message: String)
 
     /**
-     * Immutable result of GET eventLabels for one calendar. All lookups are
-     * null-safe; [isEmpty] marks a snapshot with nothing usable in it.
+     * Immutable result of GET eventLabels for one calendar. All label-id
+     * map keys are normalized (trimmed + lowercased, see [normalizeLabelId]
+     * at the top of this file) and the per-calendar snapshots are MERGED on
+     * exactly those normalized keys in [snapshotForCalendars], so an event
+     * on any active calendar resolves with the same lookup chain. All
+     * lookups are null-safe; [isEmpty] marks a snapshot with nothing usable
+     * in it.
      */
     class LabelSnapshot(
         val hexByLabelId: Map<String, String>,
@@ -108,18 +122,25 @@ object EventLabelClient {
          * event assignments from the web app first, then the event's
          * top-level `eventLabelId` field (returned by Google with
          * `eventLabelVersion=1`), then the event's extendedProperties for a
-         * labelId reference.
+         * labelId reference. Every label id is normalized (trimmed +
+         * lowercased) before the map lookup - the SAME chain is used for
+         * the active block and for upcoming blocks, because this is the
+         * only colorForEvent in the app.
          */
         fun colorForEvent(eventId: String, item: JSONObject): Int? {
-            if (eventId.isNotBlank()) colorByEventId[eventId]?.let { return it }
-            val topLevelLabelId = item.optString("eventLabelId", "")
-            if (topLevelLabelId.isNotBlank()) colorByLabelId[topLevelLabelId]?.let { return it }
+            if (eventId.isNotBlank()) colorByEventId[eventId.trim()]?.let { return it }
+            val topLevelLabelId = item.optString("eventLabelId", "").trim()
+            if (topLevelLabelId.isNotBlank()) {
+                colorByLabelId[normalizeLabelId(topLevelLabelId)]?.let { return it }
+            }
             val ext = item.optJSONObject("extendedProperties") ?: return null
             for (scope in listOf("private", "shared")) {
                 val props = ext.optJSONObject(scope) ?: continue
                 for (key in LABEL_PROP_KEYS) {
-                    val labelId = props.optString(key, "")
-                    if (labelId.isNotBlank()) colorByLabelId[labelId]?.let { return it }
+                    val labelId = props.optString(key, "").trim()
+                    if (labelId.isNotBlank()) {
+                        colorByLabelId[normalizeLabelId(labelId)]?.let { return it }
+                    }
                 }
             }
             return null
@@ -219,7 +240,11 @@ object EventLabelClient {
                     Log.w(TAG, "label $labelId has an unparsable hex $hex - skipping entry")
                     null
                 }
-                if (normalized != null) hexByLabel[labelId] = normalized
+                if (normalized != null) {
+                    // Normalized key: trimmed + lowercased, so Google's
+                    // eventLabelId always matches regardless of casing.
+                    hexByLabel[normalizeLabelId(labelId)] = normalized
+                }
             }
             // Optional explicit event assignments in the payload.
             val eventIds = ArrayList<String>()
