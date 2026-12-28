@@ -1,5 +1,6 @@
 package com.bee7.dayfloat
 
+import android.animation.Animator
 import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
@@ -29,6 +30,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Foreground service (specialUse) that owns the floating overlay window.
@@ -37,18 +39,23 @@ import kotlin.math.roundToInt
  *  - MINI:   compact timeline card, freely placeable anywhere on screen;
  *            on release each axis softly springs to its nearest edge rail
  *            when within the user's snap zone (parked at the dock margin).
- *  - BUBBLE: 48 dp icon; reached by tapping the card, which collapses in
- *            place and then auto-snaps (spring animation) to the nearest
- *            screen corner - no manual swipe required.
- *  - TUCKED: bubble pushed halfway off-screen at 55% opacity after 3 s of
- *            inactivity (auto-tuck); tap or pull inward to expand back.
+ *  - BUBBLE: 48 dp icon; reached by tapping the card, which morphs into
+ *            the bubble with an interpolated bounds/alpha animation.
+ *            The bubble keeps its vertical level and locks its horizontal
+ *            level: it springs to the nearest left/right edge rail only
+ *            when the snap zone > 0 (snap zone 0 = Free, and 4-quadrant
+ *            corner snapping is never forced).
+ *  - TUCKED: bubble pushed halfway off-screen at 55% opacity after the
+ *            user-selected auto-duck delay (Off/3s/5s/10s, persisted in
+ *            [Prefs]); tap or pull inward to expand back.
  *
  * Motion rules:
  *  - Dragging tracks the pointer 1:1 with touch slop and never changes
  *    state mid-drag (no magnets, no instant edge collapse).
- *  - Taps toggle expand/collapse: MINI collapses into a bubble that
- *    auto-snaps to the nearest corner; expanding back to the card
- *    happens at the bubble's spot - never a snap.
+ *  - Taps toggle expand/collapse: MINI morphs into a bubble that keeps
+ *    its vertical level (horizontal edge-rail snap only when snap zone
+ *    > 0); expanding back to the card happens at the bubble's spot -
+ *    never a snap.
  *  - Dock springs run only on release, once past the snap-zone threshold.
  *  - When the keyboard (IME) opens, the card shifts up by the minimal
  *    occluded amount (or not at all if fully visible); when it closes,
@@ -462,7 +469,7 @@ class OverlayService : Service() {
         val lp = layoutParams ?: return
         view.applyBackgroundOpacity(Prefs.getOpacity(this))
         view.setEmptyMessage(emptyMessage())
-        if (!Prefs.isAutoTuck(this) && overlayState == OverlayState.TUCKED) {
+        if (Prefs.getAutoTuckDelaySeconds(this) <= 0 && overlayState == OverlayState.TUCKED) {
             overlayState = OverlayState.BUBBLE
             view.animate().alpha(1f).setDuration(150L).start()
         }
@@ -508,9 +515,9 @@ class OverlayService : Service() {
     // ------------------------------------------------------------------
 
     /**
-     * Tap = expand/collapse toggle. MINI collapses into a bubble that
-     * auto-snaps to the nearest corner; BUBBLE/TUCKED expand to the card
-     * at the bubble's spot, never a snap.
+     * Tap = expand/collapse toggle. MINI morphs into a bubble that keeps
+     * its level (horizontal edge-rail snap only when snap zone > 0);
+     * BUBBLE/TUCKED expand to the card at the bubble's spot, never a snap.
      */
     private fun handleTap() {
         cancelTuckTimer()
@@ -645,61 +652,79 @@ class OverlayService : Service() {
     }
 
     /**
-     * Collapses the card into a bubble and automatically snaps it (with
-     * the soft spring animation) to the nearest screen corner - no manual
-     * swipe required. The corner choice follows the card's current center
-     * so the bubble takes the shortest path; in landscape the top margin
-     * is reduced so the bubble can sit closer to the top edge (see
-     * [bubbleTopMargin]).
+     * Collapses the card into a bubble with a smooth, continuous morph:
+     * the window bounds (position + size) and alpha are interpolated
+     * together over one animation, so nothing teleports and nothing
+     * jumps. The bubble keeps the card's vertical level (only clamped
+     * below the status/timer clearance, see [bubbleTopMargin], and above
+     * the navigation bar) and locks its horizontal level: it springs to
+     * the nearest left/right edge rail only when the user's snap zone is
+     * greater than 0 — with a snap zone of 0 (Free) the bubble stays
+     * exactly where the card was, and 4-quadrant corner snapping is
+     * never forced.
      */
     private fun collapseToBubble() {
         val view = overlayView ?: return
         val lp = layoutParams ?: return
         val bounds = currentBounds()
-        val centerX = lp.x + lp.width / 2
-        val centerY = lp.y + lp.height / 2
+        val startWidth = lp.width
+        val startHeight = lp.height
+        val startX = lp.x
+        val startY = lp.y
+        val centerX = startX + startWidth / 2
+        val centerY = startY + startHeight / 2
+
         overlayState = OverlayState.BUBBLE
         view.setMode(TimelineOverlayView.Mode.BUBBLE)
-        view.animate().alpha(1f).setDuration(120L).start()
-        lp.width = bubbleSizePx()
-        lp.height = bubbleSizePx()
-        lp.x = centerX - lp.width / 2
-        lp.y = centerY - lp.height / 2
-        clampInside(bounds, lp)
-        tuckedOnLeft = (lp.x + lp.width / 2) < bounds.centerX()
         view.invalidateOutline()
-        updateWindow()
 
-        // Auto-snap: pick the corner nearest to the collapse spot and
-        // spring the bubble there.
-        val isTop = (lp.y + lp.height / 2) < bounds.centerY()
-        currentCorner = when {
-            tuckedOnLeft && isTop -> CORNER_TOP_LEFT
-            !tuckedOnLeft && isTop -> CORNER_TOP_RIGHT
-            tuckedOnLeft -> CORNER_BOTTOM_LEFT
-            else -> CORNER_BOTTOM_RIGHT
+        val size = bubbleSizePx()
+        val snapZone = snapZonePx()
+        tuckedOnLeft = centerX < bounds.centerX()
+        val targetX = when {
+            snapZone <= 0 ->
+                (centerX - size / 2).coerceIn(0, max(0, bounds.right - size))
+            tuckedOnLeft -> dp(6f).roundToInt()
+            else -> bounds.right - size - dp(6f).roundToInt()
         }
-        Prefs.setCorner(this, currentCorner)
-        val target = bubbleCornerPosition(bounds, currentCorner, lp.width)
-        moveWindowTo(target.first, target.second, animate = true)
-        Prefs.setFreePosition(this, target.first, target.second)
+        val minY = bubbleTopMargin()
+        val maxY = bounds.bottom - size -
+            max(dp(4f).roundToInt(), navigationBarInset)
+        val targetY = (centerY - size / 2).coerceIn(minY, max(minY, maxY))
+
+        // Morph: bounds + alpha animate together; the final spot is
+        // persisted so the bubble is restored there next session.
+        animateWindowBounds(startX, startY, startWidth, startHeight, targetX, targetY, size)
+        Prefs.setFreePosition(this, targetX, targetY)
         scheduleTuckTimer()
     }
 
+    /**
+     * Snaps the bubble to the nearest horizontal edge rail on release -
+     * only when the user's snap zone is greater than 0 (a snap zone of 0
+     * means free placement and the bubble stays where released). Always
+     * re-clamps vertically below the status/timer clearance and re-arms
+     * the auto-duck timer.
+     */
     private fun snapBubbleToEdge(animate: Boolean) {
         val lp = layoutParams ?: return
         val bounds = currentBounds()
-        tuckedOnLeft = (lp.x + lp.width / 2) < bounds.centerX()
         clampVertical(bounds, lp)
-        val targetX = if (tuckedOnLeft) dp(6f).roundToInt()
-        else bounds.right - lp.width - dp(6f).roundToInt()
-        moveWindowTo(targetX, lp.y, animate)
+        if (snapZonePx() > 0) {
+            tuckedOnLeft = (lp.x + lp.width / 2) < bounds.centerX()
+            val targetX = if (tuckedOnLeft) dp(6f).roundToInt()
+            else bounds.right - lp.width - dp(6f).roundToInt()
+            moveWindowTo(targetX, lp.y, animate)
+        } else {
+            updateWindow()
+        }
         scheduleTuckTimer()
     }
 
     private fun scheduleTuckTimer() {
         cancelTuckTimer()
-        if (!Prefs.isAutoTuck(this)) return
+        val delaySeconds = Prefs.getAutoTuckDelaySeconds(this)
+        if (delaySeconds <= 0) return
         if (overlayState != OverlayState.BUBBLE) return
         val r = Runnable {
             tuckRunnable = null
@@ -710,7 +735,7 @@ class OverlayService : Service() {
             tuckBubble()
         }
         tuckRunnable = r
-        mainHandler.postDelayed(r, TUCK_DELAY_MS)
+        mainHandler.postDelayed(r, delaySeconds * 1_000L)
     }
 
     private fun cancelTuckTimer() {
@@ -798,34 +823,14 @@ class OverlayService : Service() {
     private fun snapZonePx(): Int = dp(Prefs.getSnapZoneDp(this).toFloat()).roundToInt()
 
     /**
-     * Top margin for bubble states. In landscape the status-bar clamp is
-     * dropped so the bubble can sit close to the top edge; in portrait
-     * the usual status-bar-aware margin applies.
+     * Top clearance for bubble/tucked states: the bubble always stays
+     * below the status-bar / top-timer clearance zone (in any
+     * orientation) so it can never get trapped behind the clock or other
+     * top-of-screen indicators, while the bottom clamp keeps it reachable
+     * above the navigation bar.
      */
-    private fun bubbleTopMargin(): Int {
-        val landscape =
-            resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        return if (landscape) dp(4f).roundToInt()
-        else max(dp(10f), statusBarInset + dp(6f)).roundToInt()
-    }
-
-    /** Parked position of the bubble at a corner (landscape-aware top margin). */
-    private fun bubbleCornerPosition(bounds: Rect, corner: Int, size: Int): Pair<Int, Int> {
-        val marginX = dp(6f).roundToInt()
-        val leftX = marginX
-        val rightX = bounds.right - size - marginX
-        val topY = bubbleTopMargin()
-        val bottomY = bounds.bottom - size -
-            max(dp(10f), navigationBarInset + dp(6f)).roundToInt()
-        val maxX = max(leftX, rightX)
-        val maxY = max(topY, bottomY)
-        return when (corner) {
-            CORNER_TOP_RIGHT -> Pair(rightX.coerceIn(0, maxX), topY)
-            CORNER_BOTTOM_LEFT -> Pair(leftX, bottomY.coerceIn(0, maxY))
-            CORNER_BOTTOM_RIGHT -> Pair(rightX.coerceIn(0, maxX), bottomY.coerceIn(0, maxY))
-            else -> Pair(leftX, topY)
-        }
-    }
+    private fun bubbleTopMargin(): Int =
+        max(statusBarInset + dp(6f), dp(28f)).roundToInt()
 
     /**
      * IME occlusion handling for the floating window. Overlay windows are
@@ -870,7 +875,7 @@ class OverlayService : Service() {
     /**
      * Moves the window with a soft spring settle (underdamped, slight
      * overshoot) instead of a hard jump; used for release-time docking,
-     * IME avoidance and bubble/tuck transitions. Zero distance is a no-op.
+     * IME avoidance and tuck transitions. Zero distance is a no-op.
      */
     private fun moveWindowTo(targetX: Int, targetY: Int, animate: Boolean) {
         val lp = layoutParams ?: return
@@ -906,6 +911,59 @@ class OverlayService : Service() {
                 lp.y = (startY + (targetY - startY) * t).roundToInt()
                 updateWindow()
             }
+            start()
+        }
+    }
+
+    /**
+     * Interpolates the whole window bounds (x, y, width, height) together
+     * with a subtle alpha dip, giving the card -> bubble collapse a
+     * smooth, continuous morph instead of an abrupt resize/jump. A cancel
+     * mid-flight (a drag or tap starts) snaps the window to the final
+     * bounds, so the window size can never get stuck halfway through the
+     * morph.
+     */
+    private fun animateWindowBounds(
+        startX: Int,
+        startY: Int,
+        startWidth: Int,
+        startHeight: Int,
+        targetX: Int,
+        targetY: Int,
+        targetSize: Int
+    ) {
+        val view = overlayView ?: return
+        val lp = layoutParams ?: return
+        positionAnimator?.cancel()
+        positionAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 320L
+            interpolator = SpringInterpolator()
+            addUpdateListener { anim ->
+                val t = anim.animatedValue as Float
+                lp.x = (startX + (targetX - startX) * t).roundToInt()
+                lp.y = (startY + (targetY - startY) * t).roundToInt()
+                lp.width = (startWidth + (targetSize - startWidth) * t).roundToInt()
+                lp.height = (startHeight + (targetSize - startHeight) * t).roundToInt()
+                // Subtle dip while morphing; restored to full opacity at
+                // the end (and on cancel) via the listener below.
+                view.alpha = 1f - 0.3f * sin(Math.PI * t).toFloat()
+                updateWindow()
+            }
+            addListener(object : Animator.AnimatorListener {
+                override fun onAnimationStart(animation: Animator) = Unit
+                override fun onAnimationEnd(animation: Animator) {
+                    view.alpha = 1f
+                }
+                override fun onAnimationCancel(animation: Animator) {
+                    lp.x = targetX
+                    lp.y = targetY
+                    lp.width = targetSize
+                    lp.height = targetSize
+                    view.alpha = 1f
+                    updateWindow()
+                }
+                override fun onAnimationRepeat(animation: Animator) = Unit
+            })
             start()
         }
     }
@@ -965,10 +1023,10 @@ class OverlayService : Service() {
     }
 
     /**
-     * Vertical clamp for bubble/tucked states: keeps a reasonable
-     * bottom/navigation margin so the bubble stays reachable, but the top
-     * margin is landscape-aware ([bubbleTopMargin]) so the bubble can sit
-     * closer to the top edge in landscape.
+     * Vertical clamp for bubble/tucked states: the top margin always
+     * keeps the bubble below the status/timer clearance ([bubbleTopMargin],
+     * any orientation) and the bottom keeps a navigation margin so the
+     * bubble stays reachable.
      */
     private fun clampVertical(bounds: Rect, lp: WindowManager.LayoutParams) {
         val minY = bubbleTopMargin()
@@ -1092,7 +1150,6 @@ class OverlayService : Service() {
         private const val TICK_MS = 60_000L
         /** Debounce window for Calendar Storage change notifications. */
         private const val OBSERVER_DEBOUNCE_MS = 800L
-        private const val TUCK_DELAY_MS = 3_000L
 
         private const val CORNER_TOP_LEFT = 0
         private const val CORNER_TOP_RIGHT = 1

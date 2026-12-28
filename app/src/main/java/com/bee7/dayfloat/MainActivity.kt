@@ -14,10 +14,12 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.widget.AdapterView
 import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -55,6 +57,10 @@ import java.io.StringWriter
  * Toast (PASS/FAIL + the error text, if any). It never touches the main
  * calendar.
  *
+ * Auto-duck: the bubble card carries a delay spinner (Off/3s/5s/10s)
+ * persisted in [Prefs]; the overlay re-reads it live on
+ * ACTION_REFRESH_PREFS.
+ *
  * Every startup path is wrapped in a fail-safe handler: if anything in
  * the normal setup throws, the full stack trace is rendered in a
  * scrollable monospace TextView instead of crashing silently. This way
@@ -85,7 +91,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var permissionsContainer: LinearLayout
     private lateinit var permissionsChevron: TextView
     private lateinit var switchMaster: MaterialSwitch
-    private lateinit var switchAutoTuck: MaterialSwitch
+    private lateinit var spinnerAutoTuckDelay: Spinner
     private lateinit var switchGoogleSource: MaterialSwitch
     private lateinit var btnRefreshCalendars: MaterialButton
     private lateinit var tvCalendarCount: TextView
@@ -128,7 +134,7 @@ class MainActivity : AppCompatActivity() {
         permissionsContainer = findViewById(R.id.permissions_container)
         permissionsChevron = findViewById(R.id.permissions_chevron)
         switchMaster = findViewById(R.id.switch_master)
-        switchAutoTuck = findViewById(R.id.switch_auto_tuck)
+        spinnerAutoTuckDelay = findViewById(R.id.spinner_auto_tuck_delay)
         switchGoogleSource = findViewById(R.id.switch_google_source)
         btnRefreshCalendars = findViewById(R.id.btn_refresh_calendars)
         tvCalendarCount = findViewById(R.id.tv_calendar_count)
@@ -196,11 +202,26 @@ class MainActivity : AppCompatActivity() {
             if (checked) startOverlay() else stopOverlay()
         }
 
-        switchAutoTuck.isChecked = Prefs.isAutoTuck(this)
-        switchAutoTuck.setOnCheckedChangeListener { _, checked ->
-            Prefs.setAutoTuck(this, checked)
-            notifyServicePrefsChanged()
-        }
+        // Auto-duck delay spinner (Off/3s/5s/10s). The initial selection is
+        // applied before the listener is attached so no spurious callback
+        // fires during setup.
+        spinnerAutoTuckDelay.setSelection(Prefs.getAutoTuckDelayIndex(this))
+        spinnerAutoTuckDelay.onItemSelectedListener =
+            object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(
+                    parent: AdapterView<*>?,
+                    view: View?,
+                    position: Int,
+                    id: Long
+                ) {
+                    if (!uiReady) return
+                    val seconds = Prefs.AUTO_TUCK_DELAY_OPTIONS_SECONDS[position]
+                    Prefs.setAutoTuckDelaySeconds(this@MainActivity, seconds)
+                    notifyServicePrefsChanged()
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
 
         bindGoogleUi()
         applyPermissionsExpanded(Prefs.isPermissionsExpanded(this))

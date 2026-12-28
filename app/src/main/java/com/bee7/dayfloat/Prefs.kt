@@ -5,10 +5,10 @@ import android.content.SharedPreferences
 
 /**
  * Small typed wrapper around SharedPreferences holding the floating card
- * geometry (background opacity, width, height), the auto-tuck toggle,
- * the last snapped corner, the set of device calendar IDs the user
- * wants to see on the timeline, the set of pinned event-block keys and
- * the Google Calendar data source (OAuth tokens, calendar selection,
+ * geometry (background opacity, width, height), the auto-duck delay for
+ * the bubble, the last snapped corner, the set of device calendar IDs the
+ * user wants to see on the timeline, the set of pinned event-block keys
+ * and the Google Calendar data source (OAuth tokens, calendar selection,
  * offline event cache).
  *
  * Token values are only ever written or read here; they are never
@@ -21,7 +21,7 @@ object Prefs {
     private const val KEY_OPACITY = "background_opacity"
     private const val KEY_WIDTH_DP = "card_width_dp"
     private const val KEY_HEIGHT_DP = "card_height_dp"
-    private const val KEY_AUTO_TUCK = "auto_tuck"
+    private const val KEY_AUTO_TUCK_DELAY_SECONDS = "auto_tuck_delay_seconds"
     private const val KEY_DOCK_MARGIN_DP = "dock_margin_dp"
     private const val KEY_SNAP_ZONE_DP = "snap_zone_dp"
     private const val KEY_FREE_X = "free_x"
@@ -147,15 +147,35 @@ object Prefs {
     }
 
     // ------------------------------------------------------------------
-    // Auto-tuck
+    // Auto-duck (bubble tuck delay)
     // ------------------------------------------------------------------
 
-    fun isAutoTuck(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_AUTO_TUCK, true)
+    /**
+     * User-selectable auto-duck delay in seconds; 0 disables auto-duck
+     * entirely. The settings spinner offers Off/3s/5s/10s in the same
+     * order as this array, and the overlay re-reads the value live via
+     * ACTION_REFRESH_PREFS.
+     */
+    val AUTO_TUCK_DELAY_OPTIONS_SECONDS = intArrayOf(0, 3, 5, 10)
+    const val AUTO_TUCK_DELAY_DEFAULT_SECONDS = 3
 
-    fun setAutoTuck(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_AUTO_TUCK, enabled).apply()
+    fun getAutoTuckDelaySeconds(context: Context): Int =
+        prefs(context).getInt(KEY_AUTO_TUCK_DELAY_SECONDS, AUTO_TUCK_DELAY_DEFAULT_SECONDS)
+
+    fun setAutoTuckDelaySeconds(context: Context, seconds: Int) {
+        val valid = AUTO_TUCK_DELAY_OPTIONS_SECONDS.contains(seconds)
+        prefs(context).edit()
+            .putInt(
+                KEY_AUTO_TUCK_DELAY_SECONDS,
+                if (valid) seconds else AUTO_TUCK_DELAY_DEFAULT_SECONDS
+            )
+            .apply()
     }
+
+    /** Index into [AUTO_TUCK_DELAY_OPTIONS_SECONDS] for the settings spinner. */
+    fun getAutoTuckDelayIndex(context: Context): Int =
+        AUTO_TUCK_DELAY_OPTIONS_SECONDS.indexOf(getAutoTuckDelaySeconds(context))
+            .coerceAtLeast(0)
 
     // ------------------------------------------------------------------
     // Settings UI state
