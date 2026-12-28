@@ -70,7 +70,10 @@ import kotlin.math.sin
  *    tick the day window is re-fetched through [GoogleCalendarClient]
  *    (events endpoint, singleEvents + orderBy=startTime +
  *    eventLabelVersion=1), with the last successful fetch kept as the
- *    offline cache and the device calendar provider as the final fallback.
+ *    offline snapshot and the device calendar provider as the final
+ *    fallback. On open the persisted snapshot renders immediately
+ *    (cache-first) so the card never starts blank while the fetch runs;
+ *    the live fetch then replaces it in place.
  *  - Local device provider (default/fallback): a ContentObserver on
  *    [CalendarContract.CONTENT_URI] (notifyForDescendants) reloads the
  *    timeline whenever any app updates local Calendar Storage (block
@@ -114,6 +117,14 @@ class OverlayService : Service() {
 
     /** Y position before the keyboard opened (Int.MIN_VALUE = closed). */
     private var preImeY = Int.MIN_VALUE
+
+    /**
+     * Set once the overlay has rendered its first event list for the
+     * current window instance. Until then, [refreshEvents] shows the
+     * persisted offline snapshot immediately (cache-first) so the card
+     * never opens blank while the network fetch runs.
+     */
+    private var renderedSnapshotOnce = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -250,6 +261,10 @@ class OverlayService : Service() {
             reapplyCurrentPosition()
         }
         registerCalendarMonitoring()
+        // New window instance: re-allow the cache-first render in
+        // [refreshEvents] so the card opens on the persisted snapshot
+        // instead of an empty timeline while the network fetch runs.
+        renderedSnapshotOnce = false
         refreshEvents()
         scheduleTick()
     }
@@ -377,6 +392,29 @@ class OverlayService : Service() {
         val view = overlayView ?: return
         val startMillis = CalendarReader.startOfDay(System.currentTimeMillis())
         val endMillis = CalendarReader.endOfDay(startMillis)
+
+        // Cache-first render: on open (and before the first fetch of this
+        // window has come back) the last-known-good offline snapshot is
+        // shown immediately so the floating card never starts blank; the
+        // network fetch below then replaces it in place. The snapshot only
+        // contains occurrences overlapping today (loadCachedEvents) and is
+        // never wiped by a failed fetch (GoogleCalendarClient keeps it
+        // until a new successful fetch overwrites it).
+        if (!renderedSnapshotOnce &&
+            Prefs.isGoogleSource(this) &&
+            GoogleAuth.isConnected(this)
+        ) {
+            renderedSnapshotOnce = true
+            val cached = GoogleCalendarClient.loadCachedEvents(this)
+            if (cached.isNotEmpty()) {
+                Log.d(
+                    TAG,
+                    "Cache-first render: ${cached.size} cached event(s) before the network fetch"
+                )
+                mainHandler.post { overlayView?.setEvents(cached) }
+            }
+        }
+
         Thread {
             val list = try {
                 fetchEventsForCurrentSource(startMillis, endMillis)
