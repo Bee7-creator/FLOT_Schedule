@@ -666,7 +666,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Auto-tuck -->
+        <!-- Auto-duck -->
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -706,10 +706,11 @@
                         android:textSize="12sp" />
                 </LinearLayout>
 
-                <com.google.android.material.materialswitch.MaterialSwitch
-                    android:id="@+id/switch_auto_tuck"
+                <Spinner
+                    android:id="@+id/spinner_auto_tuck_delay"
                     android:layout_width="wrap_content"
-                    android:layout_height="wrap_content" />
+                    android:layout_height="wrap_content"
+                    android:entries="@array/autotuck_delay_options" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
     </LinearLayout>
