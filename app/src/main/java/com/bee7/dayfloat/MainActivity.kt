@@ -75,9 +75,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvOpacityValue: TextView
     private lateinit var tvWidthValue: TextView
     private lateinit var tvHeightValue: TextView
+    private lateinit var tvDockMarginValue: TextView
+    private lateinit var tvSnapZoneValue: TextView
     private lateinit var sbOpacity: SeekBar
     private lateinit var sbWidth: SeekBar
     private lateinit var sbHeight: SeekBar
+    private lateinit var sbDockMargin: SeekBar
+    private lateinit var sbSnapZone: SeekBar
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -110,9 +114,13 @@ class MainActivity : AppCompatActivity() {
         tvOpacityValue = findViewById(R.id.tv_opacity_value)
         tvWidthValue = findViewById(R.id.tv_width_value)
         tvHeightValue = findViewById(R.id.tv_height_value)
+        tvDockMarginValue = findViewById(R.id.tv_dock_margin_value)
+        tvSnapZoneValue = findViewById(R.id.tv_snap_zone_value)
         sbOpacity = findViewById(R.id.sb_opacity)
         sbWidth = findViewById(R.id.sb_width)
         sbHeight = findViewById(R.id.sb_height)
+        sbDockMargin = findViewById(R.id.sb_dock_margin)
+        sbSnapZone = findViewById(R.id.sb_snap_zone)
 
         findViewById<MaterialButton>(R.id.btn_overlay).setOnClickListener {
             startActivity(
@@ -200,6 +208,24 @@ class MainActivity : AppCompatActivity() {
             Prefs.HEIGHT_DEFAULT - Prefs.HEIGHT_MIN,
             tvHeightValue
         ) { value -> "${value}dp" }
+
+        bindSlider(
+            sbDockMargin,
+            Prefs.DOCK_MARGIN_MIN,
+            Prefs.DOCK_MARGIN_MAX - Prefs.DOCK_MARGIN_MIN,
+            Prefs.getDockMarginDp(this) - Prefs.DOCK_MARGIN_MIN,
+            Prefs.DOCK_MARGIN_DEFAULT - Prefs.DOCK_MARGIN_MIN,
+            tvDockMarginValue
+        ) { value -> "${value}dp" }
+
+        bindSlider(
+            sbSnapZone,
+            Prefs.SNAP_ZONE_MIN,
+            Prefs.SNAP_ZONE_MAX - Prefs.SNAP_ZONE_MIN,
+            Prefs.getSnapZoneDp(this) - Prefs.SNAP_ZONE_MIN,
+            Prefs.SNAP_ZONE_DEFAULT - Prefs.SNAP_ZONE_MIN,
+            tvSnapZoneValue
+        ) { value -> if (value == 0) getString(R.string.snap_zone_free) else "${value}dp" }
     }
 
     // ------------------------------------------------------------------
@@ -302,6 +328,8 @@ class MainActivity : AppCompatActivity() {
             R.id.sb_opacity -> Prefs.setOpacity(this, value)
             R.id.sb_width -> Prefs.setWidthDp(this, value)
             R.id.sb_height -> Prefs.setHeightDp(this, value)
+            R.id.sb_dock_margin -> Prefs.setDockMarginDp(this, value)
+            R.id.sb_snap_zone -> Prefs.setSnapZoneDp(this, value)
         }
     }
 
