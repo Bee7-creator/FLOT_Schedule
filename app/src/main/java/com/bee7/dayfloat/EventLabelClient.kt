@@ -17,7 +17,7 @@ import java.util.concurrent.ConcurrentHashMap
  * The web app exposes two operations:
  *
  *  1. GET  <execUrl>?calendarId=<calendarId>
- *       -> JSON {"eventLabels": [ {"id": "<uuid>", "backgroundColor": "#1e293b"}, ... ]}
+ *       -> JSON {"eventLabels": [{"id": "<uuid>", "backgroundColor": "#1e293b"}, ...]}
  *     Builds and caches a map of backgroundColor (hex) -> label id (UUID), plus
  *     any explicit per-event assignments the payload may carry.
  *
