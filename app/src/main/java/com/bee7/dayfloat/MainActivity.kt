@@ -35,12 +35,19 @@ import java.io.StringWriter
  * SharedPreferences via [Prefs]; every change notifies [OverlayService]
  * immediately so the floating card updates live.
  *
+ * Permissions: the individual permission rows live in a collapsible
+ * section under a single "Permissions" header. It stays collapsed until
+ * tapped; the expanded state persists in [Prefs].
+ *
  * Google Calendar: the Google card shows the sign-in state, a
  * Connect/Manage button opening [CalendarPickerActivity] (sign-in +
- * calendar picker), a Use Google Calendar switch for the data source and
- * a Choose calendars shortcut. The device provider selector stays fully
- * functional as the offline fallback source. OAuth sign-in failures are
- * surfaced as red status text in this card instead of failing silently.
+ * calendar picker), a Use Google Calendar switch for the data source, a
+ * Choose calendars shortcut and a "Refresh now" button that forces a
+ * fresh online pull from Google Calendar (offline cache is only used as
+ * a fallback when the online refresh fails). The device provider
+ * selector stays fully functional as the offline fallback source. OAuth
+ * sign-in failures are surfaced as red status text in this card instead
+ * of failing silently.
  *
  * Debug: the Google card also carries a sandbox "Test label color"
  * button that runs [EventLabelClient.selfTestAgainstSandbox] against the
@@ -73,6 +80,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnNotifications: MaterialButton
     private lateinit var btnGoogleConnect: MaterialButton
     private lateinit var btnGoogleChoose: MaterialButton
+    private lateinit var btnGoogleRefresh: MaterialButton
+    private lateinit var permissionsHeader: LinearLayout
+    private lateinit var permissionsContainer: LinearLayout
+    private lateinit var permissionsChevron: TextView
     private lateinit var switchMaster: MaterialSwitch
     private lateinit var switchAutoTuck: MaterialSwitch
     private lateinit var switchGoogleSource: MaterialSwitch
@@ -112,6 +123,10 @@ class MainActivity : AppCompatActivity() {
         btnNotifications = findViewById(R.id.btn_notifications)
         btnGoogleConnect = findViewById(R.id.btn_google_connect)
         btnGoogleChoose = findViewById(R.id.btn_google_choose)
+        btnGoogleRefresh = findViewById(R.id.btn_google_refresh)
+        permissionsHeader = findViewById(R.id.permissions_header)
+        permissionsContainer = findViewById(R.id.permissions_container)
+        permissionsChevron = findViewById(R.id.permissions_chevron)
         switchMaster = findViewById(R.id.switch_master)
         switchAutoTuck = findViewById(R.id.switch_auto_tuck)
         switchGoogleSource = findViewById(R.id.switch_google_source)
@@ -188,6 +203,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         bindGoogleUi()
+        applyPermissionsExpanded(Prefs.isPermissionsExpanded(this))
 
         bindSlider(
             sbOpacity,
@@ -236,16 +252,40 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------
-    // Google Calendar source (sign-in + calendar choice)
+    // Collapsible Permissions section
+    // ------------------------------------------------------------------
+
+    /** Collapses/expands the permission rows; state persists in [Prefs]. */
+    private fun togglePermissions() {
+        val expanded = !Prefs.isPermissionsExpanded(this)
+        Prefs.setPermissionsExpanded(this, expanded)
+        applyPermissionsExpanded(expanded)
+    }
+
+    private fun applyPermissionsExpanded(expanded: Boolean) {
+        permissionsContainer.visibility = if (expanded) View.VISIBLE else View.GONE
+        permissionsChevron.text = if (expanded) "\u25BE" else "\u25B8"
+        permissionsChevron.contentDescription = getString(
+            if (expanded) R.string.permissions_header_collapse
+            else R.string.permissions_header_expand
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // Google Calendar source (sign-in + calendar choice + online refresh)
     // ------------------------------------------------------------------
 
     private fun bindGoogleUi() {
         btnGoogleConnect.setOnClickListener { openGooglePicker() }
         btnGoogleChoose.setOnClickListener { openGooglePicker() }
 
+        permissionsHeader.setOnClickListener { togglePermissions() }
+
         findViewById<MaterialButton>(R.id.btn_test_label).setOnClickListener {
             runLabelSelfTest()
         }
+
+        btnGoogleRefresh.setOnClickListener { refreshGoogleOnline() }
 
         switchGoogleSource.setOnCheckedChangeListener { _, checked ->
             if (suppressSwitchCallback) return@setOnCheckedChangeListener
@@ -269,6 +309,71 @@ class MainActivity : AppCompatActivity() {
 
     private fun openGooglePicker() {
         startActivity(Intent(this, CalendarPickerActivity::class.java))
+    }
+
+    /**
+     * Forces a fresh online pull from Google Calendar, bypassing the
+     * offline cache: the day window is re-fetched live through
+     * [GoogleCalendarClient.fetchTodayEvents] (which also re-loads the
+     * custom label colors), the overlay is notified to re-render and a
+     * Toast reports the outcome. On failure the running overlay still
+     * falls back to the cached events (its own fallback path) and the
+     * Toast says so - the cache stays a fallback only, never the first
+     * choice. Loading feedback: the Google status line switches to
+     * "Loading..." and the button is disabled until the refresh finishes.
+     */
+    private fun refreshGoogleOnline() {
+        btnGoogleRefresh.isEnabled = false
+        statusGoogle.text = getString(R.string.google_status_loading)
+        statusGoogle.setTextColor(getColor(R.color.on_surface_variant))
+        Thread {
+            val outcome: String
+            try {
+                val startMillis = CalendarReader.startOfDay(System.currentTimeMillis())
+                val endMillis = CalendarReader.endOfDay(startMillis)
+                val selection: Set<String>? =
+                    if (Prefs.isGoogleCalendarsConfigured(this)) {
+                        Prefs.getGoogleCalendarIds(this)
+                    } else {
+                        null
+                    }
+                val events = GoogleCalendarClient.fetchTodayEvents(
+                    this,
+                    startMillis,
+                    endMillis,
+                    selection
+                )
+                notifyOverlayRefresh()
+                outcome = getString(R.string.google_refresh_ok, events.size)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Online Google refresh failed", t)
+                val cached = GoogleCalendarClient.loadCachedEvents(this)
+                outcome = if (cached.isNotEmpty()) {
+                    notifyOverlayRefresh()
+                    getString(R.string.google_refresh_failed_cache, cached.size)
+                } else {
+                    getString(
+                        R.string.google_refresh_failed,
+                        t.message ?: t.javaClass.simpleName
+                    )
+                }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                btnGoogleRefresh.isEnabled = true
+                Toast.makeText(this, outcome, Toast.LENGTH_LONG).show()
+                refreshGoogleUi()
+            }
+        }.start()
+    }
+
+    private fun notifyOverlayRefresh() {
+        if (OverlayService.isRunning) {
+            startService(
+                Intent(this, OverlayService::class.java)
+                    .setAction(OverlayService.ACTION_REFRESH)
+            )
+        }
     }
 
     /**
@@ -321,6 +426,7 @@ class MainActivity : AppCompatActivity() {
             if (connected) R.string.btn_google_manage else R.string.btn_google_connect
         )
         btnGoogleChoose.isEnabled = connected
+        btnGoogleRefresh.isEnabled = connected
         switchGoogleSource.isEnabled = connected
         suppressSwitchCallback = true
         switchGoogleSource.isChecked = connected && Prefs.isGoogleSource(this)
