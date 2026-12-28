@@ -37,9 +37,10 @@ import java.io.StringWriter
  * SharedPreferences via [Prefs]; every change notifies [OverlayService]
  * immediately so the floating card updates live.
  *
- * Permissions: the individual permission rows live in a collapsible
- * section under a single "Permissions" header. It stays collapsed until
- * tapped; the expanded state persists in [Prefs].
+ * Permissions (v2): a full-width elevated card with a compact "n/3
+ * granted" status pill and a trailing chevron. Tapping the card
+ * expands/collapses the individual permission rows with a smooth fade;
+ * the expanded state persists in [Prefs].
  *
  * Google Calendar: the Google card shows the sign-in state, a
  * Connect/Manage button opening [CalendarPickerActivity] (sign-in +
@@ -51,10 +52,12 @@ import java.io.StringWriter
  * sign-in failures are surfaced as red status text in this card instead
  * of failing silently.
  *
- * Debug: the Google card also carries a sandbox "Test label color"
- * button that runs [EventLabelClient.selfTestAgainstSandbox] against the
- * dedicated sandbox calendar and test event and reports the outcome as a
- * Toast (PASS/FAIL + the error text, if any). It never touches the main
+ * Debug: the sandbox "Test label color" button lives in its own de-
+ * emphasized Debug card at the bottom of the screen (moved out of the
+ * primary Google settings). It runs
+ * [EventLabelClient.selfTestAgainstSandbox] against the dedicated
+ * sandbox calendar and test event and reports the outcome as a Toast
+ * (PASS/FAIL + the error text, if any). It never touches the main
  * calendar.
  *
  * Auto-duck: the bubble card carries a delay spinner (Off/3s/5s/10s)
@@ -87,9 +90,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnGoogleConnect: MaterialButton
     private lateinit var btnGoogleChoose: MaterialButton
     private lateinit var btnGoogleRefresh: MaterialButton
-    private lateinit var permissionsHeader: LinearLayout
+    private lateinit var permissionsHeader: View
     private lateinit var permissionsContainer: LinearLayout
     private lateinit var permissionsChevron: TextView
+    private lateinit var permissionsPill: TextView
     private lateinit var switchMaster: MaterialSwitch
     private lateinit var spinnerAutoTuckDelay: Spinner
     private lateinit var switchGoogleSource: MaterialSwitch
@@ -133,6 +137,7 @@ class MainActivity : AppCompatActivity() {
         permissionsHeader = findViewById(R.id.permissions_header)
         permissionsContainer = findViewById(R.id.permissions_container)
         permissionsChevron = findViewById(R.id.permissions_chevron)
+        permissionsPill = findViewById(R.id.permissions_pill)
         switchMaster = findViewById(R.id.switch_master)
         spinnerAutoTuckDelay = findViewById(R.id.spinner_auto_tuck_delay)
         switchGoogleSource = findViewById(R.id.switch_google_source)
@@ -273,7 +278,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------
-    // Collapsible Permissions section
+    // Collapsible Permissions section (v2 elevated card)
     // ------------------------------------------------------------------
 
     /** Collapses/expands the permission rows; state persists in [Prefs]. */
@@ -283,13 +288,46 @@ class MainActivity : AppCompatActivity() {
         applyPermissionsExpanded(expanded)
     }
 
+    /**
+     * Applies the expanded state with a smooth fade (no abrupt appear/
+     * disappear), keeps the chevron direction and refreshes the "n/3
+     * granted" status pill.
+     */
     private fun applyPermissionsExpanded(expanded: Boolean) {
-        permissionsContainer.visibility = if (expanded) View.VISIBLE else View.GONE
         permissionsChevron.text = if (expanded) "\u25BE" else "\u25B8"
         permissionsChevron.contentDescription = getString(
             if (expanded) R.string.permissions_header_collapse
             else R.string.permissions_header_expand
         )
+        if (expanded) {
+            permissionsContainer.alpha = 0f
+            permissionsContainer.visibility = View.VISIBLE
+            permissionsContainer.animate().alpha(1f).setDuration(180L).start()
+        } else {
+            permissionsContainer.animate()
+                .alpha(0f)
+                .setDuration(160L)
+                .withEndAction {
+                    // Only hide if the section is still collapsed: a fast
+                    // re-tap during the fade must not leave the rows
+                    // invisible while expanded.
+                    if (!Prefs.isPermissionsExpanded(this)) {
+                        permissionsContainer.visibility = View.GONE
+                        permissionsContainer.alpha = 1f
+                    }
+                }
+                .start()
+        }
+        refreshPermissionsPill()
+    }
+
+    /** Updates the compact "n/3 granted" pill on the Permissions card. */
+    private fun refreshPermissionsPill() {
+        var granted = 0
+        if (Settings.canDrawOverlays(this)) granted++
+        if (hasCalendarPermission()) granted++
+        if (hasNotificationPermission()) granted++
+        permissionsPill.text = getString(R.string.permissions_pill_granted, granted, 3)
     }
 
     // ------------------------------------------------------------------
@@ -697,6 +735,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         refreshGoogleUi()
+        refreshPermissionsPill()
     }
 
     private fun setStatus(view: TextView, granted: Boolean) {

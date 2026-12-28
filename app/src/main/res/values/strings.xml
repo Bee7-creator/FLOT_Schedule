@@ -12,6 +12,8 @@
     <string name="perm_notifications_desc">Shows a silent status notification while the overlay runs</string>
     <string name="permissions_header_expand">Show permission rows</string>
     <string name="permissions_header_collapse">Hide permission rows</string>
+    <string name="permissions_pill_granted">%1$d/%2$d granted</string>
+    <string name="permissions_pill_default">Checking...</string>
     <string name="status_checking">Checking...</string>
     <string name="status_granted">Granted</string>
     <string name="status_not_granted">Not granted</string>
@@ -96,4 +98,8 @@
     <!-- Debug: sandbox label self-test (never touches the main calendar) -->
     <string name="btn_test_label">Test label color (sandbox)</string>
     <string name="test_label_running">Testing sandbox label color...</string>
+
+    <!-- Debug section (sandbox self-test moved out of the primary settings) -->
+    <string name="debug_section_title">Debug</string>
+    <string name="debug_section_desc">Sandbox diagnostics only - never touches your main calendar</string>
 </resources>

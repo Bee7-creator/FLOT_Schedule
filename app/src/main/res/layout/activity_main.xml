@@ -32,35 +32,66 @@
             android:textColor="@color/on_surface_variant"
             android:textSize="14sp" />
 
-        <!-- Collapsible Permissions section header -->
-        <LinearLayout
+        <!-- Permissions (v2): full-width elevated expandable card with a
+             compact n/3 granted status pill and a trailing chevron. The
+             individual permission rows live in permissions_container
+             below and fade in/out smoothly (see MainActivity). -->
+        <com.google.android.material.card.MaterialCardView
             android:id="@+id/permissions_header"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
-            android:layout_marginBottom="4dp"
-            android:background="?attr/selectableItemBackground"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:clickable="true"
+            android:focusable="true"
+            app:cardBackgroundColor="@color/surface_elevated"
+            app:cardCornerRadius="20dp"
+            app:rippleColor="#33FFFFFF"
+            app:strokeWidth="0dp">
 
-            <TextView
-                android:layout_width="0dp"
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="@string/perm_section_title"
-                android:textColor="@color/on_surface_variant"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="16dp"
+                android:paddingTop="14dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="14dp">
 
-            <TextView
-                android:id="@+id/permissions_chevron"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:contentDescription="@string/permissions_header_expand"
-                android:text="\u25B8"
-                android:textColor="@color/on_surface_variant"
-                android:textSize="13sp" />
-        </LinearLayout>
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/perm_section_title"
+                    android:textColor="@color/on_surface"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/permissions_pill"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="10dp"
+                    android:background="@drawable/permissions_pill_bg"
+                    android:paddingStart="10dp"
+                    android:paddingTop="3dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="3dp"
+                    android:text="@string/permissions_pill_default"
+                    android:textColor="@color/primary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/permissions_chevron"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:contentDescription="@string/permissions_header_expand"
+                    android:text="\u25B8"
+                    android:textColor="@color/on_surface_variant"
+                    android:textSize="16sp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
 
         <LinearLayout
             android:id="@+id/permissions_container"
@@ -74,7 +105,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                app:cardBackgroundColor="@color/surface_dark"
+                app:cardBackgroundColor="@color/surface_elevated"
                 app:cardCornerRadius="16dp"
                 app:strokeWidth="0dp">
 
@@ -139,7 +170,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                app:cardBackgroundColor="@color/surface_dark"
+                app:cardBackgroundColor="@color/surface_elevated"
                 app:cardCornerRadius="16dp"
                 app:strokeWidth="0dp">
 
@@ -204,7 +235,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                app:cardBackgroundColor="@color/surface_dark"
+                app:cardBackgroundColor="@color/surface_elevated"
                 app:cardCornerRadius="16dp"
                 app:strokeWidth="0dp">
 
@@ -270,7 +301,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
-            app:cardBackgroundColor="@color/surface_dark"
+            app:cardBackgroundColor="@color/surface_elevated"
             app:cardCornerRadius="16dp"
             app:strokeWidth="0dp">
 
@@ -316,7 +347,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            app:cardBackgroundColor="@color/surface_dark"
+            app:cardBackgroundColor="@color/surface_elevated"
             app:cardCornerRadius="16dp"
             app:strokeWidth="0dp">
 
@@ -383,7 +414,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            app:cardBackgroundColor="@color/surface_dark"
+            app:cardBackgroundColor="@color/surface_elevated"
             app:cardCornerRadius="16dp"
             app:strokeWidth="0dp">
 
@@ -459,7 +490,7 @@
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btn_google_choose"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    style="@style/Widget.Material3.Button.TonalButton"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
@@ -468,20 +499,11 @@
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btn_google_refresh"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    style="@style/Widget.Material3.Button.TonalButton"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:text="@string/btn_google_refresh"
-                    android:textSize="13sp" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btn_test_label"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="@string/btn_test_label"
                     android:textSize="13sp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
@@ -491,7 +513,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            app:cardBackgroundColor="@color/surface_dark"
+            app:cardBackgroundColor="@color/surface_elevated"
             app:cardCornerRadius="16dp"
             app:strokeWidth="0dp">
 
@@ -671,8 +693,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:layout_marginBottom="8dp"
-            app:cardBackgroundColor="@color/surface_dark"
+            app:cardBackgroundColor="@color/surface_elevated"
             app:cardCornerRadius="16dp"
             app:strokeWidth="0dp">
 
@@ -711,6 +732,49 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:entries="@array/autotuck_delay_options" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Debug (sandbox self-test moved out of the primary settings) -->
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:layout_marginBottom="8dp"
+            app:cardBackgroundColor="@color/surface_elevated"
+            app:cardCornerRadius="16dp"
+            app:strokeWidth="0dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/debug_section_title"
+                    android:textColor="@color/on_surface_variant"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="@string/debug_section_desc"
+                    android:textColor="@color/on_surface_variant"
+                    android:textSize="12sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btn_test_label"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="@string/btn_test_label"
+                    android:textSize="13sp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
     </LinearLayout>

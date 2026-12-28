@@ -2,6 +2,7 @@
 <resources>
     <color name="background_dark">#0F1114</color>
     <color name="surface_dark">#1A1D22</color>
+    <color name="surface_elevated">#232830</color>
     <color name="primary">#8AB4F8</color>
     <color name="on_surface">#E8EAED</color>
     <color name="on_surface_variant">#9AA0A6</color>
