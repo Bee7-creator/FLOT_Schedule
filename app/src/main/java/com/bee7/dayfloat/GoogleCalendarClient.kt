@@ -13,6 +13,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.util.Locale
 
 /**
  * Minimal Google Calendar API v3 REST client (no external dependency:
@@ -31,9 +32,14 @@ import java.time.ZoneId
  *    returns plain [CalendarReader.DayEvent]s so the overlay needs no
  *    changes. Additionally, custom event-label colors are loaded for the
  *    selected calendars via [EventLabelClient] (id -> backgroundColor
- *    map) and take precedence over the standard palette.
- *  - [loadCachedEvents] serves the last successful fetch as the offline
- *    fallback when the network is unavailable.
+ *    map) and take precedence over the standard palette. Every block
+ *    that falls back to a non-label color logs eventId / calendarId /
+ *    eventLabelId (tag DayFloat) so a missed label lookup is visible in
+ *    logcat.
+ *  - The last successful fetch is persisted as the offline snapshot
+ *    (including eventLabelId, colorId and the resolved hex plus a
+ *    syncedAt timestamp); the cache is NEVER overwritten on network or
+ *    auth errors - see [fetchTodayEvents] / [cacheEvents].
  */
 object GoogleCalendarClient {
 
@@ -148,13 +154,20 @@ object GoogleCalendarClient {
     /**
      * Fetches today's occurrences for [calendarIds] (null = all calendars
      * on the account) between [dayStartMillis] and [dayEndMillis), and
-     * persists them to the offline cache before returning.
+     * persists them to the offline snapshot before returning.
      *
      * Custom event-label colors are loaded for the same selected calendars
      * from the Apps Script web app ([EventLabelClient], id -> backgroundColor
      * map; strictly best-effort: failures only log) and override the
      * standard palette for events that carry a matching label (via the
      * `eventLabelId` returned by Google thanks to `eventLabelVersion=1`).
+     * The SAME label chain applies to the active block and to every
+     * upcoming block - it is a single colorForEvent used by all events.
+     *
+     * Snapshot safety: the persisted snapshot is only overwritten when at
+     * least one calendar was actually fetched this run. On network/auth
+     * errors (including the not-signed-in case) the previous last-known-
+     * good snapshot is kept untouched - it is never wiped.
      *
      * @throws IOException on missing token, network or HTTP failure -
      * callers fall back to [loadCachedEvents] / the device provider.
@@ -198,6 +211,10 @@ object GoogleCalendarClient {
         val timeMax = URLEncoder.encode(Instant.ofEpochMilli(dayEndMillis).toString(), "UTF-8")
 
         val events = ArrayList<CalendarReader.DayEvent>()
+        // Set only when at least one calendar produced a successful HTTP
+        // page; guards the snapshot cache from being overwritten by a
+        // partial/all-failed run (network drop, revoked calendar, ...).
+        var anyCalendarFetched = false
         for (calendarId in ids) {
             val background = try {
                 Color.parseColor(calendarColors.optString(calendarId, ""))
@@ -223,17 +240,30 @@ object GoogleCalendarClient {
                     Log.w(TAG, "Google events fetch failed for a calendar: ${t.message}")
                     break
                 }
+                anyCalendarFetched = true
                 val items = json.optJSONArray("items") ?: JSONArray()
                 for (i in 0 until items.length()) {
-                    parseEvent(items.getJSONObject(i), background, labelSnapshot)?.let { events.add(it) }
+                    parseEvent(items.getJSONObject(i), background, labelSnapshot, calendarId)
+                        ?.let { events.add(it) }
                 }
                 pageToken = json.optString("nextPageToken", "").ifBlank { null }
             } while (pageToken != null)
         }
 
         events.sortBy { it.begin }
-        cacheEvents(context, events)
-        Log.d(TAG, "Google fetch: ${events.size} event(s) for window $dayStartMillis..$dayEndMillis")
+        if (anyCalendarFetched) {
+            cacheEvents(context, events)
+        } else {
+            Log.w(
+                TAG,
+                "Google fetch: no calendar fetched successfully - offline snapshot left untouched"
+            )
+        }
+        Log.d(
+            TAG,
+            "Google fetch: ${events.size} event(s) for window " +
+                "$dayStartMillis..$dayEndMillis (eventLabelVersion=$EVENT_LABEL_VERSION)"
+        )
         return events
     }
 
@@ -241,7 +271,8 @@ object GoogleCalendarClient {
     private fun parseEvent(
         item: JSONObject,
         calendarBackground: Int,
-        labelSnapshot: EventLabelClient.LabelSnapshot
+        labelSnapshot: EventLabelClient.LabelSnapshot,
+        calendarId: String
     ): CalendarReader.DayEvent? {
         if (item.optString("status", "") == "cancelled") return null
 
@@ -254,18 +285,49 @@ object GoogleCalendarClient {
 
         val title = item.optString("summary", "").ifBlank { "Event" }
         val eventId = item.optString("id", "")
+        val colorId = item.optString("colorId", "").trim()
+        val eventLabelId = item.optString("eventLabelId", "").trim()
 
         // Custom event-label color first (resolved from the event's
         // `eventLabelId` / extendedProperties against the label map), then
         // the official per-event colorId, then the calendar backgroundColor,
-        // then DayFloat's own deterministic keyword/hash fallback.
-        val colorId = item.optString("colorId", "")
-        val color = labelSnapshot.colorForEvent(eventId, item)
+        // then DayFloat's own deterministic keyword/hash fallback. This is
+        // the ONE color chain shared by the active block and all upcoming
+        // blocks - no separate renderer path exists.
+        val labelColor = labelSnapshot.colorForEvent(eventId, item)
+        val color = labelColor
             ?: COLOR_ID_MAP[colorId]
             ?: calendarBackground.takeIf { it != 0 }
             ?: CalendarReader.fallbackColor(title)
 
-        return CalendarReader.DayEvent(title, color, begin, endMillis)
+        if (labelColor == null) {
+            // Diagnostics (tag DayFloat): whenever a block falls back to a
+            // non-label color, log its ids so a wrong/missing label lookup
+            // can be spotted in logcat. A non-blank eventLabelId that still
+            // missed the map is the interesting case -> warn level.
+            val reason = when {
+                colorId.isNotBlank() && COLOR_ID_MAP.containsKey(colorId) -> "colorId"
+                calendarBackground != 0 -> "calendar"
+                else -> "keyword"
+            }
+            val message = "label color fallback ($reason): eventId=$eventId " +
+                "calendarId=$calendarId eventLabelId=$eventLabelId title=$title"
+            if (eventLabelId.isNotBlank()) {
+                Log.w(TAG, message)
+            } else {
+                Log.d(TAG, message)
+            }
+        }
+
+        return CalendarReader.DayEvent(
+            title,
+            color,
+            begin,
+            endMillis,
+            labelId = eventLabelId.ifBlank { null },
+            colorId = colorId.ifBlank { null },
+            hex = String.format(Locale.US, "#%06X", 0xFFFFFF and color)
+        )
     }
 
     /** Parses an RFC3339 dateTime (with offset) or a plain all-day date. */
@@ -291,30 +353,44 @@ object GoogleCalendarClient {
     }
 
     // ------------------------------------------------------------------
-    // Offline cache
+    // Offline snapshot (cache-first, never wiped on errors)
     // ------------------------------------------------------------------
 
+    /**
+     * Persists the last-known-good events together with their label ids,
+     * colorIds and resolved hex; [Prefs.setGoogleEventsCache] also stores
+     * the syncedAt timestamp. Called only after a run in which at least
+     * one calendar was fetched (see [fetchTodayEvents]), so network/auth
+     * errors never wipe or overwrite the saved snapshot.
+     */
     private fun cacheEvents(context: Context, events: List<CalendarReader.DayEvent>) {
         val array = JSONArray()
         for (event in events) {
-            array.put(
-                JSONObject()
-                    .put("t", event.title)
-                    .put("c", event.color)
-                    .put("b", event.begin)
-                    .put("e", event.end)
-            )
+            val entry = JSONObject()
+                .put("t", event.title)
+                .put("c", event.color)
+                .put("b", event.begin)
+                .put("e", event.end)
+            event.labelId?.let { entry.put("l", it) }
+            event.colorId?.let { entry.put("k", it) }
+            event.hex?.let { entry.put("h", it) }
+            array.put(entry)
         }
         Prefs.setGoogleEventsCache(context, array.toString(), System.currentTimeMillis())
     }
 
     /**
-     * The last successfully fetched Google events, for offline fallback.
-     * Returns an empty list when no cache exists (or it is corrupt).
+     * The last successfully fetched Google events, for the offline
+     * fallback and the cache-first render on overlay open. Only
+     * occurrences overlapping TODAY are returned, so a snapshot from a
+     * previous day never leaks into the timeline. Returns an empty list
+     * when no cache exists (or it is corrupt / from another day).
      */
     fun loadCachedEvents(context: Context): List<CalendarReader.DayEvent> {
         val json = Prefs.getGoogleEventsCacheJson(context)
         if (json.isBlank()) return emptyList()
+        val dayStart = CalendarReader.startOfDay(System.currentTimeMillis())
+        val dayEnd = CalendarReader.endOfDay(dayStart)
         val events = ArrayList<CalendarReader.DayEvent>()
         try {
             val array = JSONArray(json)
@@ -323,12 +399,16 @@ object GoogleCalendarClient {
                 val begin = item.optLong("b", 0L)
                 val end = item.optLong("e", 0L)
                 if (end <= begin) continue
+                if (end <= dayStart || begin >= dayEnd) continue
                 events.add(
                     CalendarReader.DayEvent(
                         item.optString("t", "Event"),
                         item.optInt("c", 0),
                         begin,
-                        end
+                        end,
+                        labelId = item.optString("l", "").ifBlank { null },
+                        colorId = item.optString("k", "").ifBlank { null },
+                        hex = item.optString("h", "").ifBlank { null }
                     )
                 )
             }

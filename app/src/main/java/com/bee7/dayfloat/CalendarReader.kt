@@ -122,11 +122,24 @@ object CalendarReader {
     /** One BYDAY entry: the weekday plus an optional nth-ordinal (2TU, -1FR). */
     private data class ByDayEntry(val ordinal: Int?, val dayOfWeek: Int)
 
+    /**
+     * One occurrence on the floating timeline. Google-sourced events carry
+     * optional provenance fields (all defaulted, so every existing
+     * positional construction keeps compiling): [labelId] is the event's
+     * `eventLabelId` when a custom label color resolved, [colorId] the
+     * official per-event palette key and [hex] the resolved #RRGGBB -
+     * they are persisted in the offline snapshot so cache-first renders
+     * keep the same colors without a network call. Local-provider events
+     * leave them null.
+     */
     data class DayEvent(
         val title: String,
         val color: Int,
         val begin: Long,
-        val end: Long
+        val end: Long,
+        val labelId: String? = null,
+        val colorId: String? = null,
+        val hex: String? = null
     )
 
     /** A calendar synced on this device, for the settings-screen picker. */
@@ -175,8 +188,7 @@ object CalendarReader {
      * in Android's Calendar Storage is returned - Google accounts,
      * "PC sync", device/local calendars, subscribed calendars,
      * hidden calendars, everything. Returns an empty list only when
-     * permission is missing or the provider is unavailable; never
-     * throws.
+     * permission is missing or the provider is unavailable; never throws.
      */
     fun queryCalendars(context: Context): List<DeviceCalendar> {
         val calendars = ArrayList<DeviceCalendar>()
