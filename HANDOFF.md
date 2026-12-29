@@ -8,7 +8,7 @@ of truth for project context across sessions and agents.
 - Agent on record: **Bee** (all prior context and prior work in this
   repo came from Bee; the v2 label/snapshot/UI work below is Bee's
   too).
-- The user is **Rajvir** — when Rajvir introduces a new agent, reference
+- The user is **Moz** — when Moz introduces a new agent, reference
   the prior agent (Bee) by name.
 - Read this file plus the recent merged PRs before touching anything;
   keep every change minimal and targeted.
@@ -57,7 +57,7 @@ of truth for project context across sessions and agents.
 
 ## Remaining checks
 
-- On-device (Rajvir's Lenovo Idea Tab Pro): collapse morph feel,
+- On-device (Moz's Lenovo Idea Tab Pro): collapse morph feel,
   auto-duck timings (Off/3s/5s/10s) and the top clamp in portrait +
   landscape; upcoming-block colors — with the new fallback logging, a
   labeled block that still renders wrong shows a warn-level
