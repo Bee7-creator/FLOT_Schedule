@@ -50,10 +50,18 @@ import kotlin.math.roundToInt
  * "title|startTimeMillis" so they survive refreshes and reboots; the
  * service persists them via [Prefs].
  *
- * BUBBLE mode draws the compact 48 dp rounded-square icon; the entire
- * bubble surface drags the window, as before. The view is refreshed on
- * every wall-clock minute boundary by an internal tick, so the clock
- * label and remaining-minutes countdown never drift.
+ * A single TAP on a timeline block (distinguished from a scroll or a
+ * window drag by the touch-slop logic below) reports the tapped
+ * occurrence via [TouchListener.onBlockTap] so the service can show the
+ * compact event-detail mini-window; tapping anywhere else still toggles
+ * collapse/expand.
+ *
+ * BUBBLE mode draws the compact 48 dp icon; the entire bubble surface
+ * drags the window, as before. The view is refreshed on every
+ * wall-clock minute boundary by an internal tick, so the clock label
+ * and remaining-minutes countdown never drift; the tick can be paused
+ * (screen off) via [setTickPaused] to save work while nothing is
+ * visible.
  */
 class TimelineOverlayView(context: Context) : View(context) {
 
@@ -67,6 +75,16 @@ class TimelineOverlayView(context: Context) : View(context) {
 
         /** A block was long-pressed (or a pinned pill tapped): toggle its pin. */
         fun onPinToggle(pinKey: String)
+
+        /**
+         * A single tap (not a scroll or window drag) landed on an event
+         * block: the service shows the compact detail mini-window near
+         * [rawX]/[rawY]. Default no-op so implementers only need the
+         * callbacks they actually use.
+         */
+        fun onBlockTap(event: CalendarReader.DayEvent, rawX: Float, rawY: Float) {
+            // Optional callback; implemented by OverlayService.
+        }
     }
 
     companion object {
@@ -132,6 +150,7 @@ class TimelineOverlayView(context: Context) : View(context) {
     private var longPressRunnable: Runnable? = null
 
     private val tickHandler = Handler(Looper.getMainLooper())
+    private var tickPaused = false
     private val tickRunnable = object : Runnable {
         override fun run() {
             invalidate()
@@ -293,9 +312,30 @@ class TimelineOverlayView(context: Context) : View(context) {
         invalidate()
     }
 
+    /**
+     * Pauses/resumes the per-minute invalidation tick. While paused
+     * (screen off) nothing redraws; on resume the tick re-derives its
+     * next boundary and repaints immediately. The bars animation is
+     * never throttled while the overlay is visible - it runs on the
+     * minute-boundary tick in every state (window, collapsed, docked).
+     */
+    fun setTickPaused(paused: Boolean) {
+        if (tickPaused == paused) return
+        tickPaused = paused
+        if (paused) {
+            tickHandler.removeCallbacks(tickRunnable)
+        } else {
+            tickHandler.removeCallbacks(tickRunnable)
+            tickHandler.postDelayed(tickRunnable, msToNextMinuteBoundary())
+            invalidate()
+        }
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        tickHandler.postDelayed(tickRunnable, msToNextMinuteBoundary())
+        if (!tickPaused) {
+            tickHandler.postDelayed(tickRunnable, msToNextMinuteBoundary())
+        }
     }
 
     override fun onDetachedFromWindow() {
@@ -737,6 +777,10 @@ class TimelineOverlayView(context: Context) : View(context) {
         return events.firstOrNull { it.begin <= millis && millis < it.end }
     }
 
+    /** The event currently running at [nowMillis], if any (auto-pop-up). */
+    fun runningEvent(nowMillis: Long): CalendarReader.DayEvent? =
+        events.firstOrNull { it.begin <= nowMillis && nowMillis < it.end }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -810,6 +854,18 @@ class TimelineOverlayView(context: Context) : View(context) {
                             pinnedPills().firstOrNull { it.rect.contains(downX, downY) }?.let { pill ->
                                 touchListener?.onPinToggle(pill.key)
                             }
+                        TouchRegion.TIMELINE -> {
+                            // A tap on a block opens its detail mini-window;
+                            // a tap on empty timeline still toggles collapse.
+                            // Scrolls and window drags never reach this
+                            // branch (touchDecided / isWindowDrag guard it).
+                            val tapped = eventAt(downY)
+                            if (tapped == null) {
+                                performClick()
+                            } else {
+                                touchListener?.onBlockTap(tapped, downRawX, downRawY)
+                            }
+                        }
                         else -> performClick()
                     }
                 }
