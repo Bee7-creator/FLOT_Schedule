@@ -26,6 +26,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
 import com.google.android.material.materialswitch.MaterialSwitch
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -40,7 +41,11 @@ import java.io.StringWriter
  * Permissions (v2): a full-width elevated card with a compact "n/3
  * granted" status pill and a trailing chevron. Tapping the card
  * expands/collapses the individual permission rows with a smooth fade;
- * the expanded state persists in [Prefs].
+ * the expanded state persists in [Prefs]. Expanded vs collapsed is
+ * unmistakably distinct: the header card shifts to a brighter tonal
+ * surface when expanded, the chevron rotates (animated, not swapped),
+ * and each child row carries a left accent bar and sits visually
+ * indented under the header.
  *
  * Google Calendar: the Google card shows the sign-in state, a
  * Connect/Manage button opening [CalendarPickerActivity] (sign-in +
@@ -63,6 +68,11 @@ import java.io.StringWriter
  * Auto-duck: the bubble card carries a delay spinner (Off/3s/5s/10s)
  * persisted in [Prefs]; the overlay re-reads it live on
  * ACTION_REFRESH_PREFS.
+ *
+ * Auto-pop-up: two more spinners pick the remaining-time threshold
+ * (Off/3s/5s/10s/1m/2m) that auto-expands the bubble near a block's end
+ * and how long the card stays expanded (3s/5s/10s/1m/2m) before it
+ * returns to the bubble.
  *
  * Every startup path is wrapped in a fail-safe handler: if anything in
  * the normal setup throws, the full stack trace is rendered in a
@@ -90,12 +100,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnGoogleConnect: MaterialButton
     private lateinit var btnGoogleChoose: MaterialButton
     private lateinit var btnGoogleRefresh: MaterialButton
-    private lateinit var permissionsHeader: View
+    private lateinit var permissionsHeader: MaterialCardView
     private lateinit var permissionsContainer: LinearLayout
     private lateinit var permissionsChevron: TextView
     private lateinit var permissionsPill: TextView
     private lateinit var switchMaster: MaterialSwitch
     private lateinit var spinnerAutoTuckDelay: Spinner
+    private lateinit var spinnerAutoPopupThreshold: Spinner
+    private lateinit var spinnerAutoPopupExpand: Spinner
     private lateinit var switchGoogleSource: MaterialSwitch
     private lateinit var btnRefreshCalendars: MaterialButton
     private lateinit var tvCalendarCount: TextView
@@ -140,6 +152,8 @@ class MainActivity : AppCompatActivity() {
         permissionsPill = findViewById(R.id.permissions_pill)
         switchMaster = findViewById(R.id.switch_master)
         spinnerAutoTuckDelay = findViewById(R.id.spinner_auto_tuck_delay)
+        spinnerAutoPopupThreshold = findViewById(R.id.spinner_auto_popup_threshold)
+        spinnerAutoPopupExpand = findViewById(R.id.spinner_auto_popup_expand)
         switchGoogleSource = findViewById(R.id.switch_google_source)
         btnRefreshCalendars = findViewById(R.id.btn_refresh_calendars)
         tvCalendarCount = findViewById(R.id.tv_calendar_count)
@@ -228,6 +242,45 @@ class MainActivity : AppCompatActivity() {
                 override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             }
 
+        // Auto-pop-up threshold spinner (Off/3s/5s/10s/1m/2m) + how long
+        // the card stays expanded (3s/5s/10s/1m/2m). Same pattern as the
+        // auto-duck spinner: selection applied before the listener.
+        spinnerAutoPopupThreshold.setSelection(Prefs.getAutoPopupThresholdIndex(this))
+        spinnerAutoPopupThreshold.onItemSelectedListener =
+            object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(
+                    parent: AdapterView<*>?,
+                    view: View?,
+                    position: Int,
+                    id: Long
+                ) {
+                    if (!uiReady) return
+                    val seconds = Prefs.AUTO_POPUP_THRESHOLD_OPTIONS_SECONDS[position]
+                    Prefs.setAutoPopupThresholdSeconds(this@MainActivity, seconds)
+                    notifyServicePrefsChanged()
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+
+        spinnerAutoPopupExpand.setSelection(Prefs.getAutoPopupExpandIndex(this))
+        spinnerAutoPopupExpand.onItemSelectedListener =
+            object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(
+                    parent: AdapterView<*>?,
+                    view: View?,
+                    position: Int,
+                    id: Long
+                ) {
+                    if (!uiReady) return
+                    val seconds = Prefs.AUTO_POPUP_EXPAND_OPTIONS_SECONDS[position]
+                    Prefs.setAutoPopupExpandSeconds(this@MainActivity, seconds)
+                    notifyServicePrefsChanged()
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+
         bindGoogleUi()
         applyPermissionsExpanded(Prefs.isPermissionsExpanded(this))
 
@@ -290,14 +343,26 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Applies the expanded state with a smooth fade (no abrupt appear/
-     * disappear), keeps the chevron direction and refreshes the "n/3
-     * granted" status pill.
+     * disappear), keeps the chevron direction, refreshes the "n/3
+     * granted" status pill, and makes expanded unmistakably distinct:
+     * the chevron rotates continuously (the glyph stays "\u25B8" and
+     * turns 90 degrees - no text swap), and the header card shifts to a
+     * brighter tonal surface while expanded.
      */
     private fun applyPermissionsExpanded(expanded: Boolean) {
-        permissionsChevron.text = if (expanded) "\u25BE" else "\u25B8"
+        permissionsChevron.animate()
+            .rotation(if (expanded) 90f else 0f)
+            .setDuration(180L)
+            .start()
         permissionsChevron.contentDescription = getString(
             if (expanded) R.string.permissions_header_collapse
             else R.string.permissions_header_expand
+        )
+        // Tonal shift: the expanded header uses a brighter elevated
+        // surface (plus its rotating chevron) so the two states can never
+        // be confused at a glance.
+        permissionsHeader.setCardBackgroundColor(
+            getColor(if (expanded) R.color.surface_elevated_active else R.color.surface_elevated)
         )
         if (expanded) {
             permissionsContainer.alpha = 0f
