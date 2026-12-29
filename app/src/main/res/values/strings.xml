@@ -47,6 +47,30 @@
         <item>5s</item>
         <item>10s</item>
     </string-array>
+
+    <!-- Auto-pop-up: expand the card shortly before a block ends -->
+    <string name="auto_popup_title">Auto-expand near block end</string>
+    <string name="auto_popup_desc">When the active block is about to end, pop the card open; touch or drag cancels the auto-collapse</string>
+    <string name="auto_popup_expand_title">Auto-expand duration</string>
+    <string-array name="auto_popup_threshold_options">
+        <item>Off</item>
+        <item>3s</item>
+        <item>5s</item>
+        <item>10s</item>
+        <item>1m</item>
+        <item>2m</item>
+    </string-array>
+    <string-array name="auto_popup_expand_options">
+        <item>3s</item>
+        <item>5s</item>
+        <item>10s</item>
+        <item>1m</item>
+        <item>2m</item>
+    </string-array>
+
+    <!-- Event detail mini-window (tap a timeline block) -->
+    <string name="event_detail_close">Close</string>
+
     <string name="notif_channel_name">DayFloat overlay</string>
     <string name="notif_channel_desc">Keeps the floating timeline service alive</string>
     <string name="notif_title">DayFloat is running</string>
