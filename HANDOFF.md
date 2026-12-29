@@ -25,12 +25,12 @@ of truth for project context across sessions and agents.
   back logs eventId / calendarId / eventLabelId (tag `DayFloat`; a
   non-blank eventLabelId that still misses is warn-level).
 - **Offline snapshot (v2)**: the last-known-good events (including
-  labelId, colorId and the resolved hex) plus the label map and a
-  syncedAt timestamp persist on every successful sync; a failed
-  network/auth run never wipes the snapshot (`anyCalendarFetched`
-  guard); the overlay renders the cached snapshot immediately on open
-  (cache-first, today-only occurrences) and updates in place; the
-  settings "Refresh now" keeps its offline-fallback toast.
+  labelId, colorId, resolved hex and now the description) plus the
+  label map and a syncedAt timestamp persist on every successful sync;
+  a failed network/auth run never wipes the snapshot
+  (`anyCalendarFetched` guard); the overlay renders the cached snapshot
+  immediately on open (cache-first, today-only occurrences) and updates
+  in place; the settings "Refresh now" keeps its offline-fallback toast.
 - **Apps Script /exec sandbox & main sync**: the sandbox-first
   "Test label color (sandbox)" self-test button passes (GET probe +
   apply by UUID and by hex); regular label sync targets the
@@ -40,29 +40,50 @@ of truth for project context across sessions and agents.
 - **Data sources**: Google Calendar (OAuth PKCE read-only) live ->
   snapshot -> device CalendarProvider fallback; 60 s poll +
   ContentObserver (800 ms debounce) + day/timezone broadcasts.
-- **Overlay UX**: MINI/BUBBLE/TUCKED states; 1:1 drag tracking; per-axis
+- **Overlay UX (v2.1 transition work)**: MINI/BUBBLE/TUCKED states map
+  to the reusable window / collapsed / docked model; every morph runs
+  through one `TransitionConfig` (300 ms morph, 250 ms tuck, 180 ms
+  alpha, 0.55 docked peek) and is compositor-only (bounds + alpha,
+  no layout thrashing, no full fade-out); 1:1 drag tracking; per-axis
   edge-rail docking with configurable dock margin and snap zone
-  (0 = free placement); smooth collapse morph into the bubble
-  (interpolated bounds + alpha, no teleport); horizontal-level lock on
-  collapse (snaps to the nearest left/right rail only when snap zone
-  > 0, never forced 4-quadrant corner snapping); top clamp keeps the
-  bubble below the status/timer clearance; configurable auto-duck
-  (Off/3s/5s/10s) with halfway tuck + fade and restore on touch/drag;
-  IME minimal-shift avoidance.
-- **Settings screen (v2 UI, versionName 2.0.0 / versionCode 2)**:
+  (0 = free placement); collapse morph locks Y to the tap level
+  (clamped below the status/timer clearance, above the nav bar) and
+  slides horizontally straight to the edge rail — no 4-quadrant corner
+  snap; the per-minute bars tick now pauses only on screen off
+  (ACTION_SCREEN_OFF/ON) and never while the overlay is visible.
+- **Event detail mini-window**: a single tap on a timeline block
+  (touch-slop distinguished from scroll/drag) opens a compact second
+  overlay window (programmatic `EventDetailCard`: color badge, full
+  title, h:mm a time range, description when present); dismissed by
+  tap-outside (FLAG_WATCH_OUTSIDE_TOUCH), the close button, any main-
+  window touch or a state change. `DayEvent.description` is optional
+  (defaulted) and flows from Instances/Events fallback and
+  events.list, and persists in the offline snapshot.
+- **Auto-pop-up near block end**: prefs threshold (Off/3s/5s/10s/1m/2m)
+  + expand duration (3s/5s/10s/1m/2m) with spinners in the Auto-duck
+  card; a 1 s probe expands the bubble when the active block is within
+  the threshold (once per occurrence key title|begin, never while the
+  card is already expanded or a drag is live), holds it for the
+  duration, then returns to the bubble; tap/drag/scroll/pin-toggle
+  cancels only the pending auto-collapse.
+- **Settings screen (v2.1 UI, versionName 2.1.0 / versionCode 3)**:
   full-width elevated expandable Permissions card with a compact
-  "n/3 granted" status pill, trailing chevron and a smooth fade;
-  layered `surface_elevated` surfaces over the deeper background;
-  tonal pill buttons for Choose calendars / Refresh now.
+  "n/3 granted" status pill, animated rotating chevron, tonal header
+  shift to `surface_elevated_active` when expanded, left-accent
+  indented child rows, layered `surface_elevated` surfaces, tonal pill
+  buttons for Choose calendars / Refresh now.
 
 ## Remaining checks
 
-- On-device (Moz's Lenovo Idea Tab Pro): collapse morph feel,
-  auto-duck timings (Off/3s/5s/10s) and the top clamp in portrait +
-  landscape; upcoming-block colors — with the new fallback logging, a
-  labeled block that still renders wrong shows a warn-level
-  `label color fallback` line carrying its eventId/calendarId/eventLabelId;
-  cache-first render when opening the overlay offline.
+- On-device (Moz's Lenovo Idea Tab Pro): collapse morph feel with the
+  new TransitionConfig timings, docked-peek opacity (0.55), event
+  detail mini-window placement near screen edges, auto-pop-up timings
+  (probe fires only when collapsed/docked; verify the auto-collapse
+  cancel on touch), and the top clamp in portrait + landscape;
+  upcoming-block colors — with the fallback logging, a labeled block
+  that still renders wrong shows a warn-level `label color fallback`
+  line carrying its eventId/calendarId/eventLabelId; cache-first
+  render when opening the overlay offline.
 - If Google returns HTTP 400 for `eventLabelVersion=1`, gate the
   parameter behind a follow-up.
 - Optional housekeeping: PR #2 per-reason drop diagnostics counters;
