@@ -130,7 +130,9 @@ object CalendarReader {
      * official per-event palette key and [hex] the resolved #RRGGBB -
      * they are persisted in the offline snapshot so cache-first renders
      * keep the same colors without a network call. Local-provider events
-     * leave them null.
+     * leave them null. [description] carries the event body text (when
+     * the source has one) for the tap-to-open detail mini-window; it
+     * defaults to empty so no construction site has to change.
      */
     data class DayEvent(
         val title: String,
@@ -139,7 +141,8 @@ object CalendarReader {
         val end: Long,
         val labelId: String? = null,
         val colorId: String? = null,
-        val hex: String? = null
+        val hex: String? = null,
+        val description: String = ""
     )
 
     /** A calendar synced on this device, for the settings-screen picker. */
@@ -156,7 +159,8 @@ object CalendarReader {
         val title: String,
         val color: Int,
         val begin: Long,
-        val end: Long
+        val end: Long,
+        val description: String
     )
 
     fun hasCalendarPermission(context: Context): Boolean =
@@ -355,7 +359,12 @@ object CalendarReader {
         val events = ArrayList<DayEvent>(rows.size)
         for (row in rows) {
             if (allowedIds != null && row.calendarId !in allowedIds) continue
-            events.add(DayEvent(row.title, row.color, row.begin, row.end))
+            events.add(
+                DayEvent(
+                    row.title, row.color, row.begin, row.end,
+                    description = row.description
+                )
+            )
         }
         Log.d(TAG, "queryTodayEvents: ${events.size} event(s) after calendar filter")
         events.sortBy { it.begin }
@@ -384,7 +393,8 @@ object CalendarReader {
             CalendarContract.Instances.END,
             CalendarContract.Instances.DISPLAY_COLOR,
             CalendarContract.Instances.CALENDAR_COLOR,
-            CalendarContract.Instances.CALENDAR_ID
+            CalendarContract.Instances.CALENDAR_ID,
+            CalendarContract.Instances.DESCRIPTION
         )
 
         val cursor: Cursor? = try {
@@ -407,6 +417,7 @@ object CalendarReader {
             val displayIdx = c.getColumnIndex(CalendarContract.Instances.DISPLAY_COLOR)
             val calendarColorIdx = c.getColumnIndex(CalendarContract.Instances.CALENDAR_COLOR)
             val calendarIdIdx = c.getColumnIndex(CalendarContract.Instances.CALENDAR_ID)
+            val descIdx = c.getColumnIndex(CalendarContract.Instances.DESCRIPTION)
 
             var rawRowCount = 0
             while (c.moveToNext()) {
@@ -417,6 +428,7 @@ object CalendarReader {
                 if (end - begin >= ALL_DAY_THRESHOLD_MS) continue
 
                 val title = if (titleIdx >= 0) c.getString(titleIdx) ?: "" else ""
+                val description = if (descIdx >= 0) c.getString(descIdx) ?: "" else ""
 
                 // Native per-event color first, then the calendar color,
                 // then a deterministic keyword/palette fallback.
@@ -426,7 +438,12 @@ object CalendarReader {
                 if (color == 0) color = fallbackColor(title)
 
                 val calendarId = if (calendarIdIdx >= 0) c.getLong(calendarIdIdx) else 0L
-                rows.add(EventRow(calendarId, title.ifBlank { "Event" }, color, begin, end))
+                rows.add(
+                    EventRow(
+                        calendarId, title.ifBlank { "Event" }, color, begin, end,
+                        description
+                    )
+                )
             }
             Log.d(
                 TAG,
@@ -466,7 +483,8 @@ object CalendarReader {
             CalendarContract.Events.CALENDAR_COLOR,
             CalendarContract.Events.EVENT_COLOR,
             CalendarContract.Events.STATUS,
-            CalendarContract.Events.DELETED
+            CalendarContract.Events.DELETED,
+            CalendarContract.Events.DESCRIPTION
         )
 
         // Bound the history scan to the recurrence look-back window so a
@@ -503,6 +521,7 @@ object CalendarReader {
             val eventColorIdx = c.getColumnIndex(CalendarContract.Events.EVENT_COLOR)
             val statusIdx = c.getColumnIndex(CalendarContract.Events.STATUS)
             val deletedIdx = c.getColumnIndex(CalendarContract.Events.DELETED)
+            val descIdx = c.getColumnIndex(CalendarContract.Events.DESCRIPTION)
 
             val stats = DropStats()
             val presentIds = sortedSetOf<Long>()
@@ -541,6 +560,7 @@ object CalendarReader {
 
                 val title = if (titleIdx >= 0) c.getString(titleIdx) ?: "" else ""
                 if (title.isBlank()) stats.blankTitle++
+                val description = if (descIdx >= 0) c.getString(descIdx) ?: "" else ""
 
                 // Log the first few raw rows verbatim so the provider's
                 // actual data shape (DTSTART epoch, RRULE text, calendar
@@ -578,12 +598,15 @@ object CalendarReader {
 
                 val rrule = if (rruleIdx >= 0) c.getString(rruleIdx)?.trim() ?: "" else ""
                 if (rrule.isEmpty()) {
-                    addIfRelevant(events, title, color, begin, begin + duration, dayStartMillis, dayEndMillis, stats)
+                    addIfRelevant(
+                        events, title, color, begin, begin + duration,
+                        dayStartMillis, dayEndMillis, stats, description
+                    )
                 } else {
                     val before = events.size
                     expandRecurring(
                         rrule, begin, duration, title, color,
-                        dayStartMillis, dayEndMillis, events, stats
+                        dayStartMillis, dayEndMillis, events, stats, description
                     )
                     if (events.size == before) stats.rruleNoMatch++
                 }
@@ -621,7 +644,8 @@ object CalendarReader {
         end: Long,
         dayStartMillis: Long,
         dayEndMillis: Long,
-        stats: DropStats? = null
+        stats: DropStats? = null,
+        description: String = ""
     ): Boolean {
         if (end <= begin) {
             stats?.zeroLength++
@@ -635,7 +659,7 @@ object CalendarReader {
             stats?.allDay++
             return false
         }
-        out.add(DayEvent(title.ifBlank { "Event" }, color, begin, end))
+        out.add(DayEvent(title.ifBlank { "Event" }, color, begin, end, description = description))
         stats?.kept++
         return true
     }
@@ -657,7 +681,8 @@ object CalendarReader {
         dayStartMillis: Long,
         dayEndMillis: Long,
         out: MutableList<DayEvent>,
-        stats: DropStats
+        stats: DropStats,
+        description: String = ""
     ) {
         val parts = HashMap<String, String>()
         for (piece in rrule.uppercase(Locale.US).split(";")) {
@@ -669,7 +694,10 @@ object CalendarReader {
         if (freq.isNullOrEmpty() || freq !in setOf("DAILY", "WEEKLY", "MONTHLY", "YEARLY")) {
             // Unknown rule: at least surface the original occurrence.
             stats.rruleUnknown++
-            addIfRelevant(out, title, color, dtstart, dtstart + duration, dayStartMillis, dayEndMillis, stats)
+            addIfRelevant(
+                out, title, color, dtstart, dtstart + duration,
+                dayStartMillis, dayEndMillis, stats, description
+            )
             return
         }
 
@@ -722,7 +750,10 @@ object CalendarReader {
 
             if (isOccurrence) {
                 occurrences++
-                addIfRelevant(out, title, color, candidate, candidate + duration, dayStartMillis, dayEndMillis, stats)
+                addIfRelevant(
+                    out, title, color, candidate, candidate + duration,
+                    dayStartMillis, dayEndMillis, stats, description
+                )
                 if (count > 0 && occurrences >= count) break
             }
 
