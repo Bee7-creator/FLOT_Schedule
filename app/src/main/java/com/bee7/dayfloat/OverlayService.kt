@@ -23,6 +23,8 @@ import android.provider.Settings
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import kotlin.math.abs
@@ -45,9 +47,16 @@ import kotlin.math.sin
  *            level: it springs to the nearest left/right edge rail only
  *            when the snap zone > 0 (snap zone 0 = Free, and 4-quadrant
  *            corner snapping is never forced).
- *  - TUCKED: bubble pushed halfway off-screen at 55% opacity after the
- *            user-selected auto-duck delay (Off/3s/5s/10s, persisted in
- *            [Prefs]); tap or pull inward to expand back.
+ *  - TUCKED: bubble pushed halfway off-screen at reduced opacity after
+ *            the user-selected auto-duck delay (Off/3s/5s/10s, persisted
+ *            in [Prefs]); tap or pull inward to expand back.
+ *
+ * (This maps to the reusable transition model "window" | "docked" |
+ * "collapsed": MINI = window, BUBBLE = collapsed, TUCKED = docked.
+ * Every morph between the states runs through [TransitionConfig] and is
+ * compositor-only - window bounds + alpha interpolate together, there
+ * are no layout passes and no full fade-out: the docked peek stays
+ * visible at [TransitionConfig.TUCK_ALPHA].)
  *
  * Motion rules:
  *  - Dragging tracks the pointer 1:1 with touch slop and never changes
@@ -56,11 +65,17 @@ import kotlin.math.sin
  *    its vertical level (horizontal edge-rail snap only when snap zone
  *    > 0); expanding back to the card happens at the bubble's spot -
  *    never a snap.
+ *  - A single tap on a timeline block (not a scroll or window drag)
+ *    opens the compact event-detail mini-window instead.
  *  - Dock springs run only on release, once past the snap-zone threshold.
  *  - When the keyboard (IME) opens, the card shifts up by the minimal
  *    occluded amount (or not at all if fully visible); when it closes,
  *    the pre-keyboard position is restored unless the user moved the card
  *    meanwhile.
+ *  - Auto-pop-up: with the feature enabled, the card expands from the
+ *    bubble shortly before the active block ends, stays open for the
+ *    configured duration, then returns to the bubble; any user
+ *    interaction cancels the pending auto-collapse.
  *
  * The window is a pure TYPE_APPLICATION_OVERLAY: no Activity and no
  * Picture-in-Picture is ever launched for the floating view.
@@ -82,7 +97,9 @@ import kotlin.math.sin
  * The 60 s safety-net tick covers OEM builds (e.g. Lenovo ZUI) that
  * suppress observer callbacks and also acts as the Google poll interval;
  * ACTION_DATE_CHANGED / ACTION_TIMEZONE_CHANGED broadcasts handle day
- * rollover and travel. The notification carries a manual Refresh action.
+ * rollover and travel; ACTION_SCREEN_OFF/ON pause the view's per-minute
+ * tick (the bars animation is never throttled while the overlay is
+ * visible). The notification carries a manual Refresh action.
  *
  * Pinning: long-pressing a block (or tapping a pill in the pinned
  * strip) toggles its pin; keys persist in SharedPreferences via
@@ -91,6 +108,26 @@ import kotlin.math.sin
 class OverlayService : Service() {
 
     private enum class OverlayState { MINI, BUBBLE, TUCKED }
+
+    /**
+     * One reusable transition config for every window morph (the
+     * compositor-only window <-> collapsed <-> docked transitions).
+     * Bounds + alpha interpolate together over one animation; nothing
+     * fades out fully - the docked peek stays visible at [TUCK_ALPHA].
+     */
+    private object TransitionConfig {
+        /** Collapse/expand morph duration (bounds + alpha together). */
+        const val MORPH_MS = 300L
+
+        /** Docked peek transition duration (tuck / restore). */
+        const val TUCK_MS = 250L
+
+        /** Simple alpha restore duration (expand back, detail card). */
+        const val FADE_MS = 180L
+
+        /** Docked peek opacity (~50% off-edge, dimmed but clearly visible). */
+        const val TUCK_ALPHA = 0.55f
+    }
 
     private var windowManager: WindowManager? = null
     private var overlayView: TimelineOverlayView? = null
@@ -105,6 +142,14 @@ class OverlayService : Service() {
     private var tuckRunnable: Runnable? = null
     private var tickRunnable: Runnable? = null
     private var positionAnimator: ValueAnimator? = null
+
+    // Auto-pop-up checker + its one-shot auto-collapse timer.
+    private var autoPopupCheckRunnable: Runnable? = null
+    private var autoPopupCollapseRunnable: Runnable? = null
+    private var autoPopupDoneKey: String? = null
+
+    // Event detail mini-window (second overlay window; null = hidden).
+    private var detailView: View? = null
 
     // Calendar-storage change monitoring (local provider source)
     private var calendarObserver: ContentObserver? = null
@@ -204,6 +249,10 @@ class OverlayService : Service() {
             override fun onPinToggle(pinKey: String) {
                 handlePinToggle(pinKey)
             }
+
+            override fun onBlockTap(event: CalendarReader.DayEvent, rawX: Float, rawY: Float) {
+                showEventDetail(event, rawX, rawY)
+            }
         })
         view.setEmptyMessage(emptyMessage())
 
@@ -267,11 +316,15 @@ class OverlayService : Service() {
         renderedSnapshotOnce = false
         refreshEvents()
         scheduleTick()
+        scheduleAutoPopupCheck()
     }
 
     private fun teardown() {
         unregisterCalendarMonitoring()
         cancelTuckTimer()
+        cancelAutoPopupCheck()
+        cancelAutoPopupCollapse()
+        dismissEventDetail()
         preImeY = Int.MIN_VALUE
         tickRunnable?.let { mainHandler.removeCallbacks(it) }
         tickRunnable = null
@@ -307,7 +360,9 @@ class OverlayService : Service() {
      * system-broadcast receiver. The observer only matters for the local
      * device-provider source, but it is harmless while the Google source
      * is active (refreshes simply re-run the current source) and keeps
-     * the fallback instant when the user switches back offline.
+     * the fallback instant when the user switches back offline. The
+     * receiver also pauses/resumes the view's per-minute tick on
+     * screen off/on - the only place the bars animation is throttled.
      */
     private fun registerCalendarMonitoring() {
         if (calendarObserver == null && CalendarReader.hasCalendarPermission(this)) {
@@ -337,6 +392,8 @@ class OverlayService : Service() {
                             Log.d(TAG, "System time event: ${intent.action} - refreshing events")
                             refreshEvents()
                         }
+                        Intent.ACTION_SCREEN_OFF -> overlayView?.setTickPaused(true)
+                        Intent.ACTION_SCREEN_ON -> overlayView?.setTickPaused(false)
                     }
                 }
             }
@@ -347,6 +404,8 @@ class OverlayService : Service() {
                 IntentFilter().apply {
                     addAction(Intent.ACTION_DATE_CHANGED)
                     addAction(Intent.ACTION_TIMEZONE_CHANGED)
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                    addAction(Intent.ACTION_SCREEN_ON)
                 }
             )
             calendarReceiver = receiver
@@ -507,9 +566,10 @@ class OverlayService : Service() {
         val lp = layoutParams ?: return
         view.applyBackgroundOpacity(Prefs.getOpacity(this))
         view.setEmptyMessage(emptyMessage())
+        scheduleAutoPopupCheck()
         if (Prefs.getAutoTuckDelaySeconds(this) <= 0 && overlayState == OverlayState.TUCKED) {
             overlayState = OverlayState.BUBBLE
-            view.animate().alpha(1f).setDuration(150L).start()
+            view.animate().alpha(1f).setDuration(TransitionConfig.FADE_MS).start()
         }
         when (overlayState) {
             OverlayState.MINI -> {
@@ -534,6 +594,7 @@ class OverlayService : Service() {
 
     /** Pin/unpin a block; the key persists in SharedPreferences. */
     private fun handlePinToggle(pinKey: String) {
+        cancelAutoPopupCollapse()
         val view = overlayView ?: return
         val pinned = Prefs.getPinnedEventKeys(this).toMutableSet()
         val added = if (pinned.contains(pinKey)) {
@@ -556,9 +617,13 @@ class OverlayService : Service() {
      * Tap = expand/collapse toggle. MINI morphs into a bubble that keeps
      * its level (horizontal edge-rail snap only when snap zone > 0);
      * BUBBLE/TUCKED expand to the card at the bubble's spot, never a snap.
+     * A tap on a block opens the detail mini-window instead (handled in
+     * [showEventDetail] via onBlockTap).
      */
     private fun handleTap() {
         cancelTuckTimer()
+        cancelAutoPopupCollapse()
+        dismissEventDetail()
         when (overlayState) {
             OverlayState.MINI -> collapseToBubble()
             OverlayState.BUBBLE, OverlayState.TUCKED -> expandToMini()
@@ -568,6 +633,8 @@ class OverlayService : Service() {
     private fun handleDragStart(rawX: Float, rawY: Float) {
         positionAnimator?.cancel()
         cancelTuckTimer()
+        cancelAutoPopupCollapse()
+        dismissEventDetail()
         dragLastX = rawX
         dragLastY = rawY
         dragAccumulatedInward = 0f
@@ -692,14 +759,14 @@ class OverlayService : Service() {
     /**
      * Collapses the card into a bubble with a smooth, continuous morph:
      * the window bounds (position + size) and alpha are interpolated
-     * together over one animation, so nothing teleports and nothing
-     * jumps. The bubble keeps the card's vertical level (only clamped
-     * below the status/timer clearance, see [bubbleTopMargin], and above
-     * the navigation bar) and locks its horizontal level: it springs to
-     * the nearest left/right edge rail only when the user's snap zone is
-     * greater than 0 — with a snap zone of 0 (Free) the bubble stays
-     * exactly where the card was, and 4-quadrant corner snapping is
-     * never forced.
+     * together over one animation ([TransitionConfig.MORPH_MS]), so
+     * nothing teleports and nothing jumps. The bubble keeps the card's
+     * vertical level (only clamped below the status/timer clearance, see
+     * [bubbleTopMargin], and above the navigation bar) and locks its
+     * horizontal level: it springs to the nearest left/right edge rail
+     * only when the user's snap zone is greater than 0 — with a snap zone
+     * of 0 (Free) the bubble stays exactly where the card was, and
+     * 4-quadrant corner snapping is never forced.
      */
     private fun collapseToBubble() {
         val view = overlayView ?: return
@@ -790,10 +857,18 @@ class OverlayService : Service() {
     }
 
     private fun startTucked(animate: Boolean) {
+        dismissEventDetail()
         overlayState = OverlayState.TUCKED
         applyTucked(animate)
     }
 
+    /**
+     * Docked peek: the bubble slides ~50% off the horizontal edge and
+     * dims to [TransitionConfig.TUCK_ALPHA] over
+     * [TransitionConfig.TUCK_MS] - a partial visibility state, never a
+     * full fade-out. The per-minute bars tick keeps running (it is only
+     * paused while the screen is off).
+     */
     private fun applyTucked(animate: Boolean) {
         val view = overlayView ?: return
         val lp = layoutParams ?: return
@@ -801,7 +876,10 @@ class OverlayService : Service() {
         clampVertical(bounds, lp)
         val half = lp.width / 2
         val targetX = if (tuckedOnLeft) -half else bounds.right - half
-        view.animate().alpha(0.55f).setDuration(if (animate) 180L else 0L).start()
+        view.animate()
+            .alpha(TransitionConfig.TUCK_ALPHA)
+            .setDuration(if (animate) TransitionConfig.TUCK_MS else 0L)
+            .start()
         moveWindowTo(targetX, lp.y, animate)
     }
 
@@ -812,6 +890,7 @@ class OverlayService : Service() {
      */
     private fun expandToMini() {
         cancelTuckTimer()
+        dismissEventDetail()
         val view = overlayView ?: return
         val lp = layoutParams ?: return
         val bounds = currentBounds()
@@ -824,7 +903,7 @@ class OverlayService : Service() {
         val centerY = lp.y + lp.height / 2
         overlayState = OverlayState.MINI
         view.setMode(TimelineOverlayView.Mode.MINI)
-        view.animate().alpha(1f).setDuration(150L).start()
+        view.animate().alpha(1f).setDuration(TransitionConfig.FADE_MS).start()
         lp.width = miniWidthPx()
         lp.height = miniHeightPx()
         lp.x = visibleCenterX - lp.width / 2
@@ -850,6 +929,162 @@ class OverlayService : Service() {
             OverlayState.BUBBLE -> snapBubbleToEdge(false)
             OverlayState.TUCKED -> applyTucked(false)
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Event detail mini-window
+    // ------------------------------------------------------------------
+
+    /**
+     * Shows the compact connected event-detail mini-window near the
+     * tapped block: a small second overlay window (compositor-only alpha
+     * entrance, no layout thrashing) built by [EventDetailCard] with the
+     * color badge, full title, time range and description. Dismissed by
+     * tap-outside (FLAG_WATCH_OUTSIDE_TOUCH), the close button, any touch
+     * on the main window or a state change.
+     */
+    private fun showEventDetail(event: CalendarReader.DayEvent, rawX: Float, rawY: Float) {
+        val wm = windowManager ?: return
+        dismissEventDetail()
+        val bounds = currentBounds()
+        val margin = dp(8f).roundToInt()
+        val card = EventDetailCard.build(this, event) { dismissEventDetail() }
+        card.alpha = 0f
+        card.setOnTouchListener { _, touch ->
+            if (touch.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                dismissEventDetail()
+                true
+            } else {
+                false
+            }
+        }
+        val maxW = min(
+            dp(300f).roundToInt(),
+            bounds.right - 2 * margin
+        ).coerceAtLeast(dp(120f).roundToInt())
+        val params = WindowManager.LayoutParams(
+            maxW,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        params.gravity = Gravity.TOP or Gravity.START
+        card.measure(
+            View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val h = card.measuredHeight.coerceAtLeast(1)
+
+        // Prefer the right side of the tap point, fall back to the left;
+        // clamp strictly inside the screen on both axes.
+        var x = rawX.roundToInt() + margin
+        if (x + maxW > bounds.right - margin) x = rawX.roundToInt() - maxW - margin
+        x = x.coerceIn(margin, max(margin, bounds.right - maxW - margin))
+        val minY = statusBarInset + dp(4f).roundToInt()
+        val maxY = bounds.bottom - h - max(dp(4f).roundToInt(), navigationBarInset)
+        val y = (rawY.roundToInt() - h / 2).coerceIn(minY, max(minY, maxY))
+        params.x = x
+        params.y = y
+        try {
+            wm.addView(card, params)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Could not show event detail card", t)
+            return
+        }
+        detailView = card
+        Log.d(TAG, "Event detail shown: ${event.title}")
+        card.animate().alpha(1f).setDuration(TransitionConfig.FADE_MS).start()
+    }
+
+    /** Hides the detail mini-window with a short compositor-only fade. */
+    private fun dismissEventDetail() {
+        val view = detailView ?: return
+        detailView = null
+        view.animate().alpha(0f).setDuration(120L).withEndAction {
+            try {
+                windowManager?.removeView(view)
+            } catch (t: Throwable) {
+            }
+        }.start()
+    }
+
+    // ------------------------------------------------------------------
+    // Auto-pop-up (expand the card shortly before a block ends)
+    // ------------------------------------------------------------------
+
+    /** Starts/stops the 1 s auto-pop-up probe from the current prefs. */
+    private fun scheduleAutoPopupCheck() {
+        autoPopupCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+        autoPopupCheckRunnable = null
+        if (Prefs.getAutoPopupThresholdSeconds(this) <= 0) return
+        val r = object : Runnable {
+            override fun run() {
+                if (checkAutoPopup()) {
+                    mainHandler.postDelayed(this, AUTO_POPUP_CHECK_MS)
+                } else {
+                    autoPopupCheckRunnable = null
+                }
+            }
+        }
+        autoPopupCheckRunnable = r
+        mainHandler.postDelayed(r, AUTO_POPUP_CHECK_MS)
+    }
+
+    private fun cancelAutoPopupCheck() {
+        autoPopupCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+        autoPopupCheckRunnable = null
+    }
+
+    /**
+     * One auto-pop-up probe; returns true while the probe should keep
+     * running. Fires once per active occurrence (key = title|begin):
+     * when the running block is within the configured remaining-time
+     * threshold and the overlay is currently collapsed/docked (never
+     * interrupts an already expanded card or a drag), the card expands
+     * for the configured duration and then returns to the bubble. User
+     * interaction cancels only the pending auto-collapse, not the probe.
+     */
+    private fun checkAutoPopup(): Boolean {
+        val thresholdSeconds = Prefs.getAutoPopupThresholdSeconds(this)
+        if (thresholdSeconds <= 0) return false
+        val view = overlayView ?: return false
+        if (overlayState == OverlayState.MINI || view.isUserDragging) return true
+        val now = System.currentTimeMillis()
+        val running = view.runningEvent(now) ?: return true
+        if (running.end - now > thresholdSeconds * 1_000L) return true
+        val key = "${running.title}|${running.begin}"
+        if (key == autoPopupDoneKey) return true
+        autoPopupDoneKey = key
+        Log.d(TAG, "Auto-pop-up: expanding for '${running.title}' (<= ${thresholdSeconds}s left)")
+        expandToMini()
+        scheduleAutoPopupCollapse()
+        return true
+    }
+
+    /** Returns the card to the bubble after the auto-expand duration. */
+    private fun scheduleAutoPopupCollapse() {
+        cancelAutoPopupCollapse()
+        val seconds = Prefs.getAutoPopupExpandSeconds(this)
+        if (seconds <= 0) return
+        val r = Runnable {
+            autoPopupCollapseRunnable = null
+            if (overlayState == OverlayState.MINI && overlayView?.isUserDragging != true) {
+                Log.d(TAG, "Auto-pop-up: returning to the bubble")
+                collapseToBubble()
+            }
+        }
+        autoPopupCollapseRunnable = r
+        mainHandler.postDelayed(r, seconds * 1_000L)
+    }
+
+    /** Cancels a pending auto-collapse (the user interacted meanwhile). */
+    private fun cancelAutoPopupCollapse() {
+        autoPopupCollapseRunnable?.let { mainHandler.removeCallbacks(it) }
+        autoPopupCollapseRunnable = null
     }
 
     // ------------------------------------------------------------------
@@ -955,11 +1190,11 @@ class OverlayService : Service() {
 
     /**
      * Interpolates the whole window bounds (x, y, width, height) together
-     * with a subtle alpha dip, giving the card -> bubble collapse a
-     * smooth, continuous morph instead of an abrupt resize/jump. A cancel
-     * mid-flight (a drag or tap starts) snaps the window to the final
-     * bounds, so the window size can never get stuck halfway through the
-     * morph.
+     * with a subtle alpha dip over [TransitionConfig.MORPH_MS], giving
+     * the card -> bubble collapse a smooth, continuous morph instead of
+     * an abrupt resize/jump. A cancel mid-flight (a drag or tap starts)
+     * snaps the window to the final bounds, so the window size can never
+     * get stuck halfway through the morph.
      */
     private fun animateWindowBounds(
         startX: Int,
@@ -974,7 +1209,7 @@ class OverlayService : Service() {
         val lp = layoutParams ?: return
         positionAnimator?.cancel()
         positionAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 320L
+            duration = TransitionConfig.MORPH_MS
             interpolator = SpringInterpolator()
             addUpdateListener { anim ->
                 val t = anim.animatedValue as Float
@@ -1188,6 +1423,8 @@ class OverlayService : Service() {
         private const val TICK_MS = 60_000L
         /** Debounce window for Calendar Storage change notifications. */
         private const val OBSERVER_DEBOUNCE_MS = 800L
+        /** Auto-pop-up remaining-time probe interval. */
+        private const val AUTO_POPUP_CHECK_MS = 1_000L
 
         private const val CORNER_TOP_LEFT = 0
         private const val CORNER_TOP_RIGHT = 1

@@ -37,9 +37,10 @@ import java.util.Locale
  *    eventLabelId (tag DayFloat) so a missed label lookup is visible in
  *    logcat.
  *  - The last successful fetch is persisted as the offline snapshot
- *    (including eventLabelId, colorId and the resolved hex plus a
- *    syncedAt timestamp); the cache is NEVER overwritten on network or
- *    auth errors - see [fetchTodayEvents] / [cacheEvents].
+ *    (including eventLabelId, colorId, the resolved hex and the event
+ *    description plus a syncedAt timestamp); the cache is NEVER
+ *    overwritten on network or auth errors - see [fetchTodayEvents] /
+ *    [cacheEvents].
  */
 object GoogleCalendarClient {
 
@@ -287,6 +288,7 @@ object GoogleCalendarClient {
         val eventId = item.optString("id", "")
         val colorId = item.optString("colorId", "").trim()
         val eventLabelId = item.optString("eventLabelId", "").trim()
+        val description = item.optString("description", "")
 
         // Custom event-label color first (resolved from the event's
         // `eventLabelId` / extendedProperties against the label map), then
@@ -326,7 +328,8 @@ object GoogleCalendarClient {
             endMillis,
             labelId = eventLabelId.ifBlank { null },
             colorId = colorId.ifBlank { null },
-            hex = String.format(Locale.US, "#%06X", 0xFFFFFF and color)
+            hex = String.format(Locale.US, "#%06X", 0xFFFFFF and color),
+            description = description
         )
     }
 
@@ -358,10 +361,10 @@ object GoogleCalendarClient {
 
     /**
      * Persists the last-known-good events together with their label ids,
-     * colorIds and resolved hex; [Prefs.setGoogleEventsCache] also stores
-     * the syncedAt timestamp. Called only after a run in which at least
-     * one calendar was fetched (see [fetchTodayEvents]), so network/auth
-     * errors never wipe or overwrite the saved snapshot.
+     * colorIds, resolved hex and description; [Prefs.setGoogleEventsCache]
+     * also stores the syncedAt timestamp. Called only after a run in which
+     * at least one calendar was fetched (see [fetchTodayEvents]), so
+     * network/auth errors never wipe or overwrite the saved snapshot.
      */
     private fun cacheEvents(context: Context, events: List<CalendarReader.DayEvent>) {
         val array = JSONArray()
@@ -374,6 +377,7 @@ object GoogleCalendarClient {
             event.labelId?.let { entry.put("l", it) }
             event.colorId?.let { entry.put("k", it) }
             event.hex?.let { entry.put("h", it) }
+            if (event.description.isNotBlank()) entry.put("d", event.description)
             array.put(entry)
         }
         Prefs.setGoogleEventsCache(context, array.toString(), System.currentTimeMillis())
@@ -408,7 +412,8 @@ object GoogleCalendarClient {
                         end,
                         labelId = item.optString("l", "").ifBlank { null },
                         colorId = item.optString("k", "").ifBlank { null },
-                        hex = item.optString("h", "").ifBlank { null }
+                        hex = item.optString("h", "").ifBlank { null },
+                        description = item.optString("d", "")
                     )
                 )
             }

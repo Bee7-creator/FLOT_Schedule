@@ -6,10 +6,11 @@ import android.content.SharedPreferences
 /**
  * Small typed wrapper around SharedPreferences holding the floating card
  * geometry (background opacity, width, height), the auto-duck delay for
- * the bubble, the last snapped corner, the set of device calendar IDs the
- * user wants to see on the timeline, the set of pinned event-block keys
- * and the Google Calendar data source (OAuth tokens, calendar selection,
- * offline event cache).
+ * the bubble, the auto-pop-up threshold/duration near a block's end, the
+ * last snapped corner, the set of device calendar IDs the user wants to
+ * see on the timeline, the set of pinned event-block keys and the Google
+ * Calendar data source (OAuth tokens, calendar selection, offline event
+ * cache).
  *
  * Token values are only ever written or read here; they are never
  * logged anywhere in the app.
@@ -22,6 +23,8 @@ object Prefs {
     private const val KEY_WIDTH_DP = "card_width_dp"
     private const val KEY_HEIGHT_DP = "card_height_dp"
     private const val KEY_AUTO_TUCK_DELAY_SECONDS = "auto_tuck_delay_seconds"
+    private const val KEY_AUTO_POPUP_THRESHOLD_SECONDS = "auto_popup_threshold_seconds"
+    private const val KEY_AUTO_POPUP_EXPAND_SECONDS = "auto_popup_expand_seconds"
     private const val KEY_DOCK_MARGIN_DP = "dock_margin_dp"
     private const val KEY_SNAP_ZONE_DP = "snap_zone_dp"
     private const val KEY_FREE_X = "free_x"
@@ -175,6 +178,67 @@ object Prefs {
     /** Index into [AUTO_TUCK_DELAY_OPTIONS_SECONDS] for the settings spinner. */
     fun getAutoTuckDelayIndex(context: Context): Int =
         AUTO_TUCK_DELAY_OPTIONS_SECONDS.indexOf(getAutoTuckDelaySeconds(context))
+            .coerceAtLeast(0)
+
+    // ------------------------------------------------------------------
+    // Auto-pop-up (expand the card near a block's end)
+    // ------------------------------------------------------------------
+
+    /**
+     * User-selectable remaining-time threshold in seconds; 0 (Off)
+     * disables auto-pop-up entirely. When the active block's remaining
+     * time drops below this threshold and the overlay is currently a
+     * bubble, the card expands automatically for
+     * [getAutoPopupExpandSeconds]. The settings spinner offers
+     * Off/3s/5s/10s/1m/2m in the same order as this array, and the
+     * overlay re-reads the value live via ACTION_REFRESH_PREFS.
+     */
+    val AUTO_POPUP_THRESHOLD_OPTIONS_SECONDS = intArrayOf(0, 3, 5, 10, 60, 120)
+    const val AUTO_POPUP_THRESHOLD_DEFAULT_SECONDS = 0
+
+    fun getAutoPopupThresholdSeconds(context: Context): Int =
+        prefs(context).getInt(KEY_AUTO_POPUP_THRESHOLD_SECONDS, AUTO_POPUP_THRESHOLD_DEFAULT_SECONDS)
+
+    fun setAutoPopupThresholdSeconds(context: Context, seconds: Int) {
+        val valid = AUTO_POPUP_THRESHOLD_OPTIONS_SECONDS.contains(seconds)
+        prefs(context).edit()
+            .putInt(
+                KEY_AUTO_POPUP_THRESHOLD_SECONDS,
+                if (valid) seconds else AUTO_POPUP_THRESHOLD_DEFAULT_SECONDS
+            )
+            .apply()
+    }
+
+    /** Index into [AUTO_POPUP_THRESHOLD_OPTIONS_SECONDS] for the settings spinner. */
+    fun getAutoPopupThresholdIndex(context: Context): Int =
+        AUTO_POPUP_THRESHOLD_OPTIONS_SECONDS.indexOf(getAutoPopupThresholdSeconds(context))
+            .coerceAtLeast(0)
+
+    /**
+     * How long the card stays expanded after an auto-pop-up, in seconds,
+     * before it returns to the bubble. Options: 3s/5s/10s/1m/2m. The
+     * auto-collapse is cancelled by any user interaction (tap, drag,
+     * scroll, pin toggle).
+     */
+    val AUTO_POPUP_EXPAND_OPTIONS_SECONDS = intArrayOf(3, 5, 10, 60, 120)
+    const val AUTO_POPUP_EXPAND_DEFAULT_SECONDS = 10
+
+    fun getAutoPopupExpandSeconds(context: Context): Int =
+        prefs(context).getInt(KEY_AUTO_POPUP_EXPAND_SECONDS, AUTO_POPUP_EXPAND_DEFAULT_SECONDS)
+
+    fun setAutoPopupExpandSeconds(context: Context, seconds: Int) {
+        val valid = AUTO_POPUP_EXPAND_OPTIONS_SECONDS.contains(seconds)
+        prefs(context).edit()
+            .putInt(
+                KEY_AUTO_POPUP_EXPAND_SECONDS,
+                if (valid) seconds else AUTO_POPUP_EXPAND_DEFAULT_SECONDS
+            )
+            .apply()
+    }
+
+    /** Index into [AUTO_POPUP_EXPAND_OPTIONS_SECONDS] for the settings spinner. */
+    fun getAutoPopupExpandIndex(context: Context): Int =
+        AUTO_POPUP_EXPAND_OPTIONS_SECONDS.indexOf(getAutoPopupExpandSeconds(context))
             .coerceAtLeast(0)
 
     // ------------------------------------------------------------------
