@@ -7,10 +7,10 @@ import android.content.SharedPreferences
  * Small typed wrapper around SharedPreferences holding the floating card
  * geometry (background opacity, width, height), the auto-duck delay for
  * the bubble, the auto-pop-up threshold/duration near a block's end, the
- * last snapped corner, the set of device calendar IDs the user wants to
- * see on the timeline, the set of pinned event-block keys and the Google
- * Calendar data source (OAuth tokens, calendar selection, offline event
- * cache).
+ * hour-rail gutter width, the last snapped corner, the set of device
+ * calendar IDs the user wants to see on the timeline, the set of pinned
+ * event-block keys and the Google Calendar data source (OAuth tokens,
+ * calendar selection, offline event cache).
  *
  * Token values are only ever written or read here; they are never
  * logged anywhere in the app.
@@ -25,6 +25,7 @@ object Prefs {
     private const val KEY_AUTO_TUCK_DELAY_SECONDS = "auto_tuck_delay_seconds"
     private const val KEY_AUTO_POPUP_THRESHOLD_SECONDS = "auto_popup_threshold_seconds"
     private const val KEY_AUTO_POPUP_EXPAND_SECONDS = "auto_popup_expand_seconds"
+    private const val KEY_HOUR_RAIL_WIDTH_DP = "hour_rail_width_dp"
     private const val KEY_DOCK_MARGIN_DP = "dock_margin_dp"
     private const val KEY_SNAP_ZONE_DP = "snap_zone_dp"
     private const val KEY_FREE_X = "free_x"
@@ -80,8 +81,10 @@ object Prefs {
     const val HEIGHT_DEFAULT = 250
 
     /**
-     * Distance the card parks from an edge rail when docking, in dp.
-     * 0 parks the card flush against the edge.
+     * Distance the card AND the bubble park from an edge rail when
+     * docking, in dp. 0 parks flush against the physical bezel; the same
+     * value drives the bubble's edge offset so the setting applies
+     * consistently to both.
      */
     const val DOCK_MARGIN_MIN = 0
     const val DOCK_MARGIN_MAX = 48
@@ -96,6 +99,16 @@ object Prefs {
     const val SNAP_ZONE_MIN = 0
     const val SNAP_ZONE_MAX = 96
     const val SNAP_ZONE_DEFAULT = 32
+
+    /**
+     * Hour-rail gutter width inside the floating card, in dp: the slim
+     * left axis with compact hour numerals. 0 hides the rail entirely
+     * (blocks start at the card's 8 dp padding); larger values give the
+     * rail more room and the event blocks correspondingly less.
+     */
+    const val HOUR_RAIL_WIDTH_MIN = 0
+    const val HOUR_RAIL_WIDTH_MAX = 32
+    const val HOUR_RAIL_WIDTH_DEFAULT = 14
 
     /** Data source values for [KEY_DATA_SOURCE]. */
     const val DATA_SOURCE_LOCAL = "local"
@@ -127,6 +140,23 @@ object Prefs {
 
     fun setHeightDp(context: Context, heightDp: Int) {
         prefs(context).edit().putInt(KEY_HEIGHT_DP, heightDp.coerceIn(HEIGHT_MIN, HEIGHT_MAX)).apply()
+    }
+
+    // ------------------------------------------------------------------
+    // Hour rail (timeline gutter width)
+    // ------------------------------------------------------------------
+
+    fun getHourRailWidthDp(context: Context): Int =
+        prefs(context).getInt(KEY_HOUR_RAIL_WIDTH_DP, HOUR_RAIL_WIDTH_DEFAULT)
+            .coerceIn(HOUR_RAIL_WIDTH_MIN, HOUR_RAIL_WIDTH_MAX)
+
+    fun setHourRailWidthDp(context: Context, widthDp: Int) {
+        prefs(context).edit()
+            .putInt(
+                KEY_HOUR_RAIL_WIDTH_DP,
+                widthDp.coerceIn(HOUR_RAIL_WIDTH_MIN, HOUR_RAIL_WIDTH_MAX)
+            )
+            .apply()
     }
 
     // ------------------------------------------------------------------
