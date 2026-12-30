@@ -66,6 +66,16 @@ object GoogleCalendarClient {
     private const val EVENT_LABEL_VERSION = 1
 
     /**
+     * HTTP 400 gate for `eventLabelVersion`: if the API ever rejects the
+     * parameter, the failing page is retried once without it and every
+     * later URL omits it for the rest of the process, so a single 400
+     * never kills the whole refresh (the offline snapshot is safe either
+     * way - [fetchTodayEvents] still throws when nothing was fetched).
+     */
+    @Volatile
+    private var eventLabelParamDisabled = false
+
+    /**
      * Official Google Calendar event colors (calendarId 1-11 from the
      * calendar.colors.get API), as opaque Android color ints.
      */
@@ -239,10 +249,24 @@ object GoogleCalendarClient {
                     "&timeMin=$timeMin" +
                     "&timeMax=$timeMax" +
                     "&maxResults=$MAX_RESULTS" +
-                    "&eventLabelVersion=$EVENT_LABEL_VERSION" +
+                    (if (eventLabelParamDisabled) "" else "&eventLabelVersion=$EVENT_LABEL_VERSION") +
                     (pageToken?.let { "&pageToken=" + URLEncoder.encode(it, "UTF-8") } ?: "")
                 val json = try {
-                    getJson(url, token)
+                    try {
+                        getJson(url, token)
+                    } catch (t: Throwable) {
+                        if (eventLabelParamDisabled || t.message?.startsWith("HTTP 400 ") != true) throw t
+                        // The API rejected eventLabelVersion=1 with HTTP 400:
+                        // drop the parameter for the rest of this run and
+                        // retry the same page once without it.
+                        eventLabelParamDisabled = true
+                        Log.w(
+                            TAG,
+                            "eventLabelVersion=$EVENT_LABEL_VERSION rejected with HTTP 400 " +
+                                "- retrying without it"
+                        )
+                        getJson(url.replace("&eventLabelVersion=$EVENT_LABEL_VERSION", ""), token)
+                    }
                 } catch (t: Throwable) {
                     // One unreadable calendar (revoke, hidden, deleted) must not
                     // kill the whole refresh; keep the rest.
@@ -278,7 +302,9 @@ object GoogleCalendarClient {
         Log.d(
             TAG,
             "Google fetch: ${events.size} event(s) for window " +
-                "$dayStartMillis..$dayEndMillis (eventLabelVersion=$EVENT_LABEL_VERSION)"
+                "$dayStartMillis..$dayEndMillis (eventLabelVersion=" +
+                (if (eventLabelParamDisabled) "disabled after HTTP 400" else "$EVENT_LABEL_VERSION") +
+                ")"
         )
         return events
     }

@@ -5,11 +5,11 @@ of truth for project context across sessions and agents.
 
 ## Agents
 
-- Agent on record: **Bee** (all prior context and prior work in this
-  repo came from Bee; the v2 label/snapshot/UI work below is Bee's
-  too).
+- Agent on record: **bee2** (took over from **Bee** on 2026-12-30; all
+  prior context and prior work in this repo — the entire v2 / v2.1 /
+  v2.1.1 / v2.1.2 line below — is Bee's).
 - The user is **Moz** — when Moz introduces a new agent, reference
-  the prior agent (Bee) by name.
+  the prior agent (bee2, or Bee for pre-2026-12-30 work) by name.
 - Read this file plus the recent merged PRs before touching anything;
   keep every change minimal and targeted.
 
@@ -90,6 +90,31 @@ of truth for project context across sessions and agents.
   shift to `surface_elevated_active` when expanded, left-accent
   indented child rows, layered `surface_elevated` surfaces, tonal pill
   buttons for Choose calendars / Refresh now.
+- **HTTP 400 gate for `eventLabelVersion` (v2.1.3, bee2, PR #18)**:
+  if Google ever rejects `eventLabelVersion=1` with HTTP 400, the
+  failing page is retried once without the parameter and every later
+  events.list URL omits it for the rest of the process (warn log +
+  the fetch summary names the disabled state) — one 400 can never
+  kill the whole refresh, and the offline snapshot is safe either
+  way. Version bump deferred (code-complete, versionName stays
+  2.1.0 / versionCode 3) since this is a defensive no-op unless the
+  400 actually occurs.
+- **Workflow guard — DEFERRED, not in PR #18**: the prepared change
+  adds a `concurrency` group to `build.yml`
+  (`build-debug-apk-${{ github.ref }}`, `cancel-in-progress: true`) so
+  a fresh push to main cancels the run it supersedes instead of
+  stacking queued runs (dispatch runs on the same ref share the
+  group). It is NOT part of this PR: the connector's OAuth token
+  lacks the `Workflows` write permission, so writes under
+  `.github/workflows/` return 403 "Resource not accessible by
+  integration" and the whole push was rejected when the file was
+  included. The ready-to-apply diff sits at
+  `download/bee2-v2.1.3-changes/build.yml.diff` (verified against
+  main `639eb87`); apply it in a follow-up commit. Facts verified
+  meanwhile: no Pages workflow exists in this repo (build.yml is the
+  only workflow, trigger-gated to main/master pushes +
+  workflow_dispatch), so no Pages deploy can spam on push, and all
+  action versions are already v4/Node-20 (no deprecation warnings).
 
 ## Remaining checks
 
@@ -105,10 +130,15 @@ of truth for project context across sessions and agents.
   opacity (0.55), detail mini-window placement, auto-pop-up timings;
   labeled blocks that still render wrong show a warn-level
   `label color fallback` line carrying eventId/calendarId/eventLabelId.
-- If Google returns HTTP 400 for `eventLabelVersion=1`, gate the
-  parameter behind a follow-up.
-- Optional housekeeping: PR #2 per-reason drop diagnostics counters;
-  bump GitHub Actions to Node 20 action versions (warnings only).
+- Optional housekeeping resolved by bee2 (PR #18): the PR #2
+  per-reason drop diagnostics counters already exist
+  (`CalendarReader.DropStats`, logged every Events-fallback refresh)
+  and every GitHub Actions step already runs a v4/Node-20 action —
+  nothing left to bump.
+- CI confirmation for PR #18: watch the `assembleDebug` Actions run
+  on main after the merge (PR branches get no check runs). Moz merges
+  PR #18 himself; the deferred `build.yml` concurrency guard is the
+  only open follow-up after it.
 
 ## Workflow rules (hard constraints)
 
