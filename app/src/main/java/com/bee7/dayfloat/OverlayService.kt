@@ -43,13 +43,14 @@ import kotlin.math.sin
  * State machine:
  *  - MINI:   compact timeline card, freely placeable anywhere on screen;
  *            on release each axis softly springs to its nearest edge rail
- *            when within the user's snap zone (parked at the dock margin).
+ *            when within the user's snap zone (parked at the dock margin,
+ *            0 = flush against the physical bezel).
  *  - BUBBLE: 48 dp icon; reached by tapping the card, which morphs into
  *            the bubble with an interpolated bounds/alpha animation.
  *            The bubble keeps its vertical level and locks its horizontal
- *            level: it springs to the nearest left/right edge rail only
- *            when the snap zone > 0 (snap zone 0 = Free, and 4-quadrant
- *            corner snapping is never forced).
+ *            level: it parks at the user's dock margin from the nearest
+ *            left/right edge rail only when the snap zone > 0 (snap zone
+ *            0 = Free, and 4-quadrant corner snapping is never forced).
  *  - TUCKED: bubble pushed halfway off-screen at reduced opacity after
  *            the user-selected auto-duck delay (Off/3s/5s/10s, persisted
  *            in [Prefs]); tap or pull inward to expand back.
@@ -60,6 +61,12 @@ import kotlin.math.sin
  * compositor-only - window bounds + alpha interpolate together, there
  * are no layout passes and no full fade-out: the docked peek stays
  * visible at [TransitionConfig.TUCK_ALPHA].)
+ *
+ * Bezel clamping: the card and bubble may sit FLUSH against the left,
+ * right and bottom physical screen edges (0 clearance); only the top
+ * keeps the status/notification-bar clearance. The "Edge dock margin"
+ * setting is wired directly into the dock targets AND the bubble's edge
+ * offset, with 0 = flush.
  *
  * Motion rules:
  *  - Dragging tracks the pointer 1:1 with touch slop and never changes
@@ -93,8 +100,9 @@ import kotlin.math.sin
  *    (cache-first, regardless of the current connection state) so the
  *    card never starts blank or flips to "No events today" while a
  *    valid snapshot exists; the live fetch then replaces it in place.
- *    While cached data is on screen the header carries a subtle
- *    "Offline - cached HH:mm" cue that clears when live data arrives.
+ *    While cached data is on screen the header shows "Offline" on the
+ *    left and the cached time on the right (around the centered drag
+ *    handle, zero overlap); the cue clears when live data arrives.
  *  - Local device provider (default/fallback): a ContentObserver on
  *    [CalendarContract.CONTENT_URI] (notifyForDescendants) reloads the
  *    timeline whenever any app updates local Calendar Storage (block
@@ -180,8 +188,8 @@ class OverlayService : Service() {
     /**
      * True when the last event list handed to the overlay came from the
      * persisted snapshot instead of a live fetch (offline fallback); the
-     * render then carries the "Offline - cached HH:mm" cue until live
-     * data arrives.
+     * render then carries the "Offline / cached time" header cue until
+     * live data arrives.
      */
     private var lastRenderWasCached = false
 
@@ -243,6 +251,7 @@ class OverlayService : Service() {
         val view = TimelineOverlayView(this)
         view.applyBackgroundOpacity(Prefs.getOpacity(this))
         view.setPinnedKeys(Prefs.getPinnedEventKeys(this))
+        view.setHourRailWidthDp(Prefs.getHourRailWidthDp(this))
         view.setListener(object : TimelineOverlayView.TouchListener {
             override fun onSingleTap() {
                 handleTap()
@@ -366,19 +375,17 @@ class OverlayService : Service() {
     }
 
     /**
-     * "Offline - cached HH:mm" cue for the header when the overlay is
-     * serving the persisted snapshot; the time comes from the snapshot's
-     * syncedAt timestamp.
+     * Cached time text (HH:mm from the snapshot's syncedAt) for the
+     * header cue; empty when no timestamp is known. The view draws
+     * "Offline" on the header's left and this time on its right,
+     * around the centered drag handle - zero overlap.
      */
     private fun cachedHintText(): String {
         val syncedAt = Prefs.getGoogleEventsCacheTime(this)
         return if (syncedAt > 0) {
-            getString(
-                R.string.offline_cached_cue_time,
-                SimpleDateFormat("HH:mm", Locale.US).format(Date(syncedAt))
-            )
+            SimpleDateFormat("HH:mm", Locale.US).format(Date(syncedAt))
         } else {
-            getString(R.string.offline_cached_cue)
+            ""
         }
     }
 
@@ -609,6 +616,7 @@ class OverlayService : Service() {
         val lp = layoutParams ?: return
         view.applyBackgroundOpacity(Prefs.getOpacity(this))
         view.setEmptyMessage(emptyMessage())
+        view.setHourRailWidthDp(Prefs.getHourRailWidthDp(this))
         scheduleAutoPopupCheck()
         if (Prefs.getAutoTuckDelaySeconds(this) <= 0 && overlayState == OverlayState.TUCKED) {
             overlayState = OverlayState.BUBBLE
@@ -734,11 +742,11 @@ class OverlayService : Service() {
     /**
      * Soft edge-rail docking for the MINI card. Per-axis magnets: if the
      * card's left/right edge is within the snap zone of that rail, X
-     * springs to the rail (parked at the user's dock margin); same for
-     * top/bottom on Y. Both axes can engage at once, so corners still
-     * exist — but only as the natural case of two rails both in range,
-     * never as a hard 4-way magnet. A snap zone of 0 keeps the card
-     * exactly where released (fully free placement).
+     * springs to the rail (parked at the user's dock margin, 0 = flush
+     * against the bezel); same for top/bottom on Y. Both axes can engage
+     * at once, so corners still exist — but only as the natural case of
+     * two rails both in range, never as a hard 4-way magnet. A snap zone
+     * of 0 keeps the card exactly where released (fully free placement).
      */
     private fun dockAfterRelease() {
         val lp = layoutParams ?: return
@@ -766,9 +774,11 @@ class OverlayService : Service() {
         }
 
         // Keep the target on-screen even if the card is nearly as large
-        // as the display (it can be resized up to 320 x 460 dp).
-        val minX = edgeSnapPx()
-        val minY = statusBarInset + dp(4f).roundToInt()
+        // as the display (it can be resized up to 320 x 460 dp). Flush
+        // bezels are allowed on left/right/bottom; only the top keeps the
+        // status/notification-bar clearance.
+        val minX = 0
+        val minY = statusBarInset
         targetX = targetX.coerceIn(
             min(minX, bounds.right - lp.width),
             max(minX, bounds.right - lp.width)
@@ -784,19 +794,18 @@ class OverlayService : Service() {
         }
     }
 
-    /** Docked X when parking on the left/right rail. */
+    /** Docked X when parking on the left/right rail (margin 0 = flush). */
     private fun dockMarginX(bounds: Rect, lp: WindowManager.LayoutParams, left: Boolean): Int {
         val margin = dockMarginPx()
         return if (left) margin
         else bounds.right - lp.width - margin
     }
 
-    /** Docked Y when parking on the top/bottom rail. */
+    /** Docked Y when parking on the top/bottom rail (margin 0 = flush at the bottom bezel). */
     private fun dockMarginY(bounds: Rect, lp: WindowManager.LayoutParams, top: Boolean): Int {
         val margin = dockMarginPx()
-        return if (top) max(dp(10f), statusBarInset + dp(6f)).roundToInt()
-        else bounds.bottom - lp.height -
-            max(dp(10f), navigationBarInset + dp(6f)).roundToInt()
+        return if (top) margin.coerceAtLeast(statusBarInset)
+        else bounds.bottom - lp.height - margin
     }
 
     /**
@@ -805,11 +814,12 @@ class OverlayService : Service() {
      * together over one animation ([TransitionConfig.MORPH_MS]), so
      * nothing teleports and nothing jumps. The bubble keeps the card's
      * vertical level (only clamped below the status/timer clearance, see
-     * [bubbleTopMargin], and above the navigation bar) and locks its
-     * horizontal level: it springs to the nearest left/right edge rail
-     * only when the user's snap zone is greater than 0 — with a snap zone
-     * of 0 (Free) the bubble stays exactly where the card was, and
-     * 4-quadrant corner snapping is never forced.
+     * [bubbleTopMargin], and flush to the bottom bezel) and locks its
+     * horizontal level: it parks at the user's dock margin from the
+     * nearest left/right edge rail only when the user's snap zone is
+     * greater than 0 — with a snap zone of 0 (Free) the bubble stays
+     * exactly where the card was, and 4-quadrant corner snapping is
+     * never forced.
      */
     private fun collapseToBubble() {
         val view = overlayView ?: return
@@ -829,15 +839,17 @@ class OverlayService : Service() {
         val size = bubbleSizePx()
         val snapZone = snapZonePx()
         tuckedOnLeft = centerX < bounds.centerX()
+        // The bubble parks at the user's dock margin from the rail
+        // (0 = flush against the bezel), consistent with the card dock.
+        val dock = dockMarginPx()
         val targetX = when {
             snapZone <= 0 ->
                 (centerX - size / 2).coerceIn(0, max(0, bounds.right - size))
-            tuckedOnLeft -> dp(6f).roundToInt()
-            else -> bounds.right - size - dp(6f).roundToInt()
+            tuckedOnLeft -> dock
+            else -> bounds.right - size - dock
         }
         val minY = bubbleTopMargin()
-        val maxY = bounds.bottom - size -
-            max(dp(4f).roundToInt(), navigationBarInset)
+        val maxY = bounds.bottom - size
         val targetY = (centerY - size / 2).coerceIn(minY, max(minY, maxY))
 
         // Morph: bounds + alpha animate together; the final spot is
@@ -850,9 +862,10 @@ class OverlayService : Service() {
     /**
      * Snaps the bubble to the nearest horizontal edge rail on release -
      * only when the user's snap zone is greater than 0 (a snap zone of 0
-     * means free placement and the bubble stays where released). Always
-     * re-clamps vertically below the status/timer clearance and re-arms
-     * the auto-duck timer.
+     * means free placement and the bubble stays where released). The
+     * offset is the user's dock margin (0 = flush against the bezel).
+     * Always re-clamps vertically below the status/timer clearance and
+     * re-arms the auto-duck timer.
      */
     private fun snapBubbleToEdge(animate: Boolean) {
         val lp = layoutParams ?: return
@@ -860,8 +873,9 @@ class OverlayService : Service() {
         clampVertical(bounds, lp)
         if (snapZonePx() > 0) {
             tuckedOnLeft = (lp.x + lp.width / 2) < bounds.centerX()
-            val targetX = if (tuckedOnLeft) dp(6f).roundToInt()
-            else bounds.right - lp.width - dp(6f).roundToInt()
+            val dock = dockMarginPx()
+            val targetX = if (tuckedOnLeft) dock
+            else bounds.right - lp.width - dock
             moveWindowTo(targetX, lp.y, animate)
         } else {
             updateWindow()
@@ -1142,8 +1156,8 @@ class OverlayService : Service() {
      * Top clearance for bubble/tucked states: the bubble always stays
      * below the status-bar / top-timer clearance zone (in any
      * orientation) so it can never get trapped behind the clock or other
-     * top-of-screen indicators, while the bottom clamp keeps it reachable
-     * above the navigation bar.
+     * top-of-screen indicators, while the bottom may sit flush against
+     * the physical bezel.
      */
     private fun bubbleTopMargin(): Int =
         max(statusBarInset + dp(6f), dp(28f)).roundToInt()
@@ -1329,28 +1343,30 @@ class OverlayService : Service() {
         }
     }
 
+    /**
+     * Bezel clamping for the MINI card: flush against the left, right
+     * and bottom physical edges (0 clearance); only the top keeps the
+     * status/notification-bar clearance.
+     */
     private fun clampInside(bounds: Rect, lp: WindowManager.LayoutParams) {
-        val minX = edgeSnapPx()
-        val maxX = bounds.right - lp.width - minX
-        val minY = statusBarInset + dp(4f).roundToInt()
-        val maxY = bounds.bottom - lp.height - max(dp(4f).roundToInt(), navigationBarInset)
-        lp.x = lp.x.coerceIn(minX, max(minX, maxX))
+        val maxX = bounds.right - lp.width
+        val minY = statusBarInset
+        val maxY = bounds.bottom - lp.height
+        lp.x = lp.x.coerceIn(0, max(0, maxX))
         lp.y = lp.y.coerceIn(minY, max(minY, maxY))
     }
 
     /**
      * Vertical clamp for bubble/tucked states: the top margin always
      * keeps the bubble below the status/timer clearance ([bubbleTopMargin],
-     * any orientation) and the bottom keeps a navigation margin so the
-     * bubble stays reachable.
+     * any orientation) and the bottom may sit flush against the physical
+     * bezel (no navigation-bar margin).
      */
     private fun clampVertical(bounds: Rect, lp: WindowManager.LayoutParams) {
         val minY = bubbleTopMargin()
-        val maxY = bounds.bottom - lp.height - max(dp(4f).roundToInt(), navigationBarInset)
+        val maxY = bounds.bottom - lp.height
         lp.y = lp.y.coerceIn(minY, max(minY, maxY))
     }
-
-    private fun edgeSnapPx(): Int = dp(2f).roundToInt()
 
     private fun recomputeInsets() {
         val view = overlayView ?: return
