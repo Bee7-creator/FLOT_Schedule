@@ -24,13 +24,25 @@ of truth for project context across sessions and agents.
   blocks resolve the same colors as the active block; any block falling
   back logs eventId / calendarId / eventLabelId (tag `DayFloat`; a
   non-blank eventLabelId that still misses is warn-level).
-- **Offline snapshot (v2)**: the last-known-good events (including
-  labelId, colorId, resolved hex and now the description) plus the
-  label map and a syncedAt timestamp persist on every successful sync;
-  a failed network/auth run never wipes the snapshot
-  (`anyCalendarFetched` guard); the overlay renders the cached snapshot
-  immediately on open (cache-first, today-only occurrences) and updates
-  in place; the settings "Refresh now" keeps its offline-fallback toast.
+- **Offline snapshot (v2.1.1, offline-video root cause fixed)**: the
+  snapshot (events + eventLabelId + colorId + resolved hex + description
+  + label map + syncedAt) is only overwritten by a run in which at least
+  one calendar was actually fetched; a failed, logged-out, auth-pending
+  or 0-reachable-calendar run NEVER wipes it. ROOT CAUSE of the offline
+  "No events today" flip: `GoogleCalendarClient.fetchTodayEvents`
+  returned an EMPTY LIST (instead of throwing) when no calendar was
+  reachable, so the overlay rendered empty over valid cached data — it
+  now throws IOException on that path and every caller falls back to the
+  persisted snapshot. Cache-first render on floating-window open and
+  prefs/auth re-check no longer requires an active connection
+  (`isConnected` gate removed), and cached renders carry a subtle
+  "Offline • cached HH:mm" cue in the header (cleared when live data
+  arrives); the settings "Refresh now" keeps its offline-fallback toast.
+- **Hour rail**: slim low-contrast left gutter in the floating card with
+  compact bold 9sp 12-hour numerals (1..12) right-aligned just above
+  each hour gridline plus a tiny gutter->gridline tick; numerals align
+  with the block start/end geometry; blocks start at gutter+4dp. Pure
+  Canvas, paint-only, no layout cost; no heavy border/box/clutter.
 - **Apps Script /exec sandbox & main sync**: the sandbox-first
   "Test label color (sandbox)" self-test button passes (GET probe +
   apply by UUID and by hex); regular label sync targets the
@@ -75,15 +87,16 @@ of truth for project context across sessions and agents.
 
 ## Remaining checks
 
-- On-device (Moz's Lenovo Idea Tab Pro): collapse morph feel with the
-  new TransitionConfig timings, docked-peek opacity (0.55), event
-  detail mini-window placement near screen edges, auto-pop-up timings
-  (probe fires only when collapsed/docked; verify the auto-collapse
-  cancel on touch), and the top clamp in portrait + landscape;
-  upcoming-block colors — with the fallback logging, a labeled block
+- On-device (Moz's Lenovo Idea Tab Pro): offline flow end-to-end —
+  open the overlay offline (snapshot + "Offline • cached HH:mm" cue,
+  no "No events today" flip), run "Refresh now" offline (cache toast,
+  snapshot intact); hour-rail legibility at 20–100% opacity and in
+  portrait/landscape (numerals must stay crisp inside the 22dp gutter);
+  collapse morph feel with the new TransitionConfig timings, docked-
+  peek opacity (0.55), event detail mini-window placement near screen
+  edges, auto-pop-up timings; upcoming-block colors — a labeled block
   that still renders wrong shows a warn-level `label color fallback`
-  line carrying its eventId/calendarId/eventLabelId; cache-first
-  render when opening the overlay offline.
+  line carrying its eventId/calendarId/eventLabelId.
 - If Google returns HTTP 400 for `eventLabelVersion=1`, gate the
   parameter behind a follow-up.
 - Optional housekeeping: PR #2 per-reason drop diagnostics counters;

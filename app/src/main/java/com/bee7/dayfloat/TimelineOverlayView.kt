@@ -31,13 +31,20 @@ import kotlin.math.roundToInt
 /**
  * Custom Canvas view rendering the Google Calendar-style Day View.
  *
- * MINI mode draws a translucent dark rounded card with three zones:
+ * MINI mode draws a translucent dark rounded card with four zones:
  *
  *  - a top drag-handle bar (grabber pill): dragging ONLY this bar moves
  *    the floating window around the screen (free placement with soft
- *    edge-rail docking on release, handled by the service);
+ *    edge-rail docking on release, handled by the service); when the
+ *    service is serving the persisted offline snapshot, the header's
+ *    right corner carries a subtle "Offline - cached HH:mm" cue
+ *    ([setCachedHint]);
  *  - an optional pinned strip just below the bar, showing pinned blocks
  *    as compact pills sorted by start time (tap a pill to unpin);
+ *  - a slim low-contrast hour rail on the left: compact hour numerals
+ *    aligned to the hour gridlines (i.e. to the block start/end
+ *    geometry) with a tiny tick per hour - flush inside the card, no
+ *    heavy border or clutter;
  *  - a scrollable 24-hour timeline occupying the rest of the card:
  *    vertical drag scrolls to earlier/later blocks (with fling), and the
  *    view auto-scrolls the now-line into the viewport when the card
@@ -120,6 +127,9 @@ class TimelineOverlayView(context: Context) : View(context) {
     /** Keys ("title|startTimeMillis") of pinned blocks; persisted by the service. */
     private var pinnedKeys: Set<String> = emptySet()
 
+    /** Subtle "Offline - cached HH:mm" header cue; empty = hidden. */
+    private var cachedHint = ""
+
     // Timeline scrolling state
     private val scroller = OverScroller(context)
     private var scrollOffsetPx = 0f
@@ -181,6 +191,12 @@ class TimelineOverlayView(context: Context) : View(context) {
         color = Color.parseColor("#33373E")
         strokeWidth = dp(1f)
     }
+    private val hourLabelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#5F6368")
+        textSize = sp(9f)
+        textAlign = Paint.Align.RIGHT
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+    }
     private val eventFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val eventStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -215,6 +231,11 @@ class TimelineOverlayView(context: Context) : View(context) {
         color = Color.parseColor("#9AA0A6")
         textSize = sp(11f)
         textAlign = Paint.Align.CENTER
+    }
+    private val cachedHintPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#9AA0A6")
+        textSize = sp(8.5f)
+        textAlign = Paint.Align.RIGHT
     }
     private val bubbleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val grabberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -309,6 +330,17 @@ class TimelineOverlayView(context: Context) : View(context) {
 
     fun setEmptyMessage(message: String) {
         emptyMessage = message
+        invalidate()
+    }
+
+    /**
+     * Sets/clears the subtle "Offline - cached HH:mm" header cue shown
+     * while the overlay is serving the persisted snapshot; empty hides
+     * it again once live data arrives.
+     */
+    fun setCachedHint(hint: String) {
+        if (cachedHint == hint) return
+        cachedHint = hint
         invalidate()
     }
 
@@ -476,14 +508,23 @@ class TimelineOverlayView(context: Context) : View(context) {
             canvas.drawRoundRect(rect, dp(2f), dp(2f), grabberPaint)
         }
 
+        // Subtle offline cue in the header's right corner while the card
+        // serves the persisted snapshot instead of live data.
+        if (cachedHint.isNotEmpty() && headerH > 0f) {
+            canvas.drawText(cachedHint, width - dp(8f), dp(12.5f), cachedHintPaint)
+        }
+
         drawPinnedStrip(canvas, headerH, stripH)
 
         fun y(millis: Long): Float =
             timelineTop + (millis - dayStart) * ppm - scrollOffsetPx
 
-        // No left hour gutter: event blocks span the full card width with
-        // an 8 dp horizontal inner padding on both sides.
-        val contentLeft = dp(8f)
+        // Slim hour rail: a low-contrast left gutter with compact hour
+        // numerals aligned to the hour gridlines (the block start/end
+        // geometry). Blocks start right of the rail; the card keeps its
+        // clean look - no heavy border, box or clutter.
+        val gutterPx = dp(22f)
+        val contentLeft = gutterPx + dp(4f)
         val contentRight = width - dp(8f)
 
         // Everything below belongs to the scrollable timeline area; clip
@@ -491,7 +532,10 @@ class TimelineOverlayView(context: Context) : View(context) {
         canvas.save()
         canvas.clipRect(0f, timelineTop, width.toFloat(), height.toFloat())
 
-        // Subtle horizontal hour gridlines (no hour number labels).
+        // Subtle horizontal hour gridlines with the hour-rail numerals:
+        // compact 12-hour numerals (1..12) sit just above each line,
+        // right-aligned inside the gutter, with a tiny tick bridging the
+        // gutter to the gridline.
         val firstVisibleMillis = dayStart + (scrollOffsetPx / ppm).toLong()
         val rawStartHour = ((firstVisibleMillis - dayStart) / MILLIS_PER_HOUR).toInt()
         val startHour = rawStartHour.coerceIn(0, 24)
@@ -501,6 +545,9 @@ class TimelineOverlayView(context: Context) : View(context) {
             if (lineY < timelineTop - dp(12f)) continue
             if (lineY > height + dp(12f)) break
             canvas.drawLine(contentLeft, lineY, contentRight, lineY, hourLinePaint)
+            val hour12 = if (h % 12 == 0) 12 else h % 12
+            canvas.drawText("$hour12", gutterPx - dp(4f), lineY - dp(3f), hourLabelPaint)
+            canvas.drawLine(gutterPx, lineY, contentLeft, lineY, hourLinePaint)
         }
 
         // Now-label geometry: the labels sit BELOW the line when there is

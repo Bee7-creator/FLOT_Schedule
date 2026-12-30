@@ -27,6 +27,9 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -87,8 +90,11 @@ import kotlin.math.sin
  *    eventLabelVersion=1), with the last successful fetch kept as the
  *    offline snapshot and the device calendar provider as the final
  *    fallback. On open the persisted snapshot renders immediately
- *    (cache-first) so the card never starts blank while the fetch runs;
- *    the live fetch then replaces it in place.
+ *    (cache-first, regardless of the current connection state) so the
+ *    card never starts blank or flips to "No events today" while a
+ *    valid snapshot exists; the live fetch then replaces it in place.
+ *    While cached data is on screen the header carries a subtle
+ *    "Offline - cached HH:mm" cue that clears when live data arrives.
  *  - Local device provider (default/fallback): a ContentObserver on
  *    [CalendarContract.CONTENT_URI] (notifyForDescendants) reloads the
  *    timeline whenever any app updates local Calendar Storage (block
@@ -170,6 +176,14 @@ class OverlayService : Service() {
      * never opens blank while the network fetch runs.
      */
     private var renderedSnapshotOnce = false
+
+    /**
+     * True when the last event list handed to the overlay came from the
+     * persisted snapshot instead of a live fetch (offline fallback); the
+     * render then carries the "Offline - cached HH:mm" cue until live
+     * data arrives.
+     */
+    private var lastRenderWasCached = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -351,6 +365,23 @@ class OverlayService : Service() {
             getString(R.string.empty_no_permission)
     }
 
+    /**
+     * "Offline - cached HH:mm" cue for the header when the overlay is
+     * serving the persisted snapshot; the time comes from the snapshot's
+     * syncedAt timestamp.
+     */
+    private fun cachedHintText(): String {
+        val syncedAt = Prefs.getGoogleEventsCacheTime(this)
+        return if (syncedAt > 0) {
+            getString(
+                R.string.offline_cached_cue_time,
+                SimpleDateFormat("HH:mm", Locale.US).format(Date(syncedAt))
+            )
+        } else {
+            getString(R.string.offline_cached_cue)
+        }
+    }
+
     // ------------------------------------------------------------------
     // Calendar storage monitoring (offline provider source)
     // ------------------------------------------------------------------
@@ -454,15 +485,13 @@ class OverlayService : Service() {
 
         // Cache-first render: on open (and before the first fetch of this
         // window has come back) the last-known-good offline snapshot is
-        // shown immediately so the floating card never starts blank; the
-        // network fetch below then replaces it in place. The snapshot only
-        // contains occurrences overlapping today (loadCachedEvents) and is
-        // never wiped by a failed fetch (GoogleCalendarClient keeps it
-        // until a new successful fetch overwrites it).
-        if (!renderedSnapshotOnce &&
-            Prefs.isGoogleSource(this) &&
-            GoogleAuth.isConnected(this)
-        ) {
+        // shown immediately so the floating card never starts blank and
+        // never flips to "No events today" while a valid snapshot exists -
+        // regardless of the current connection state (offline, logged
+        // out, or auth pending). The network fetch below then replaces it
+        // in place; the snapshot only contains occurrences overlapping
+        // today (loadCachedEvents) and is never wiped by a failed fetch.
+        if (!renderedSnapshotOnce && Prefs.isGoogleSource(this)) {
             renderedSnapshotOnce = true
             val cached = GoogleCalendarClient.loadCachedEvents(this)
             if (cached.isNotEmpty()) {
@@ -470,7 +499,11 @@ class OverlayService : Service() {
                     TAG,
                     "Cache-first render: ${cached.size} cached event(s) before the network fetch"
                 )
-                mainHandler.post { overlayView?.setEvents(cached) }
+                lastRenderWasCached = true
+                mainHandler.post {
+                    overlayView?.setEvents(cached)
+                    overlayView?.setCachedHint(cachedHintText())
+                }
             }
         }
 
@@ -482,7 +515,11 @@ class OverlayService : Service() {
                 emptyList()
             }
             Log.d(TAG, "refreshEvents: ${list.size} event(s) for window $startMillis..$endMillis")
-            mainHandler.post { view.setEvents(list) }
+            val showCue = lastRenderWasCached && list.isNotEmpty()
+            mainHandler.post {
+                view.setEvents(list)
+                view.setCachedHint(if (showCue) cachedHintText() else "")
+            }
         }.start()
     }
 
@@ -491,13 +528,18 @@ class OverlayService : Service() {
      *
      * Google Calendar (when selected and connected): live fetch first,
      * then the cached last fetch, then the local provider - so the card
-     * still shows a timeline offline. The local device provider is the
-     * default and permanent fallback otherwise.
+     * still shows a timeline offline. A fetch that reaches NO calendar
+     * throws ([GoogleCalendarClient.fetchTodayEvents]), so the cached
+     * snapshot (with its Offline cue) is used instead of an empty list;
+     * [lastRenderWasCached] records which path served the render. The
+     * local device provider is the default and permanent fallback
+     * otherwise.
      */
     private fun fetchEventsForCurrentSource(
         startMillis: Long,
         endMillis: Long
     ): List<CalendarReader.DayEvent> {
+        lastRenderWasCached = false
         if (Prefs.isGoogleSource(this) && GoogleAuth.isConnected(this)) {
             try {
                 val selection: Set<String>? =
@@ -519,6 +561,7 @@ class OverlayService : Service() {
                 val cached = GoogleCalendarClient.loadCachedEvents(this)
                 if (cached.isNotEmpty()) {
                     Log.d(TAG, "Using cached Google events: ${cached.size} event(s)")
+                    lastRenderWasCached = true
                     return cached
                 }
                 Log.d(TAG, "No Google cache available - falling back to local provider")

@@ -71,6 +71,10 @@
     <!-- Event detail mini-window (tap a timeline block) -->
     <string name="event_detail_close">Close</string>
 
+    <!-- Offline snapshot cue (header of the floating card) -->
+    <string name="offline_cached_cue">Offline \u2022 cached</string>
+    <string name="offline_cached_cue_time">Offline \u2022 cached %1$s</string>
+
     <string name="notif_channel_name">DayFloat overlay</string>
     <string name="notif_channel_desc">Keeps the floating timeline service alive</string>
     <string name="notif_title">DayFloat is running</string>

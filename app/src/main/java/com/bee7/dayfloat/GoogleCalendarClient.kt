@@ -40,7 +40,11 @@ import java.util.Locale
  *    (including eventLabelId, colorId, the resolved hex and the event
  *    description plus a syncedAt timestamp); the cache is NEVER
  *    overwritten on network or auth errors - see [fetchTodayEvents] /
- *    [cacheEvents].
+ *    [cacheEvents]. When NO calendar was reachable at all (offline,
+ *    revoked tokens, hidden calendars), [fetchTodayEvents] THROWS
+ *    instead of returning an empty list, so every caller falls back to
+ *    the persisted snapshot instead of rendering "No events today" over
+ *    valid cached data.
  */
 object GoogleCalendarClient {
 
@@ -168,10 +172,14 @@ object GoogleCalendarClient {
      * Snapshot safety: the persisted snapshot is only overwritten when at
      * least one calendar was actually fetched this run. On network/auth
      * errors (including the not-signed-in case) the previous last-known-
-     * good snapshot is kept untouched - it is never wiped.
+     * good snapshot is kept untouched - it is never wiped - and a run in
+     * which no calendar was reachable at all THROWS (see below), so a
+     * failed/offline/0-reachable refresh can never overwrite the snapshot
+     * with an empty list nor render "No events today" over cached data.
      *
-     * @throws IOException on missing token, network or HTTP failure -
-     * callers fall back to [loadCachedEvents] / the device provider.
+     * @throws IOException on missing token, network or HTTP failure, or
+     * when no calendar was reachable this run - callers fall back to
+     * [loadCachedEvents] / the device provider.
      */
     @Throws
     fun fetchTodayEvents(
@@ -251,15 +259,22 @@ object GoogleCalendarClient {
             } while (pageToken != null)
         }
 
-        events.sortBy { it.begin }
-        if (anyCalendarFetched) {
-            cacheEvents(context, events)
-        } else {
+        if (!anyCalendarFetched) {
+            // ROOT CAUSE FIX (offline video): this path used to return an
+            // empty list, so the overlay rendered "No events today" over a
+            // perfectly valid persisted snapshot. Throw instead: the
+            // snapshot stays untouched (it is never wiped by this client)
+            // and both callers (OverlayService fetch fallback, settings
+            // "Refresh now" toast) fall back to the cached events.
             Log.w(
                 TAG,
                 "Google fetch: no calendar fetched successfully - offline snapshot left untouched"
             )
+            throw IOException("No calendar was reachable for the events fetch")
         }
+
+        events.sortBy { it.begin }
+        cacheEvents(context, events)
         Log.d(
             TAG,
             "Google fetch: ${events.size} event(s) for window " +
