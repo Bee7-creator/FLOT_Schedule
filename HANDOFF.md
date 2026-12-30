@@ -28,21 +28,29 @@ of truth for project context across sessions and agents.
   snapshot (events + eventLabelId + colorId + resolved hex + description
   + label map + syncedAt) is only overwritten by a run in which at least
   one calendar was actually fetched; a failed, logged-out, auth-pending
-  or 0-reachable-calendar run NEVER wipes it. ROOT CAUSE of the offline
-  "No events today" flip: `GoogleCalendarClient.fetchTodayEvents`
-  returned an EMPTY LIST (instead of throwing) when no calendar was
-  reachable, so the overlay rendered empty over valid cached data — it
-  now throws IOException on that path and every caller falls back to the
-  persisted snapshot. Cache-first render on floating-window open and
-  prefs/auth re-check no longer requires an active connection
-  (`isConnected` gate removed), and cached renders carry a subtle
-  "Offline • cached HH:mm" cue in the header (cleared when live data
-  arrives); the settings "Refresh now" keeps its offline-fallback toast.
-- **Hour rail**: slim low-contrast left gutter in the floating card with
-  compact bold 9sp 12-hour numerals (1..12) right-aligned just above
-  each hour gridline plus a tiny gutter->gridline tick; numerals align
-  with the block start/end geometry; blocks start at gutter+4dp. Pure
-  Canvas, paint-only, no layout cost; no heavy border/box/clutter.
+  or 0-reachable-calendar run NEVER wipes it (fetchTodayEvents throws on
+  the zero-reachable path). Cache-first render on floating-window open
+  and prefs/auth re-check works regardless of connection state; while
+  cached data is on screen the header shows the cue SPLIT around the
+  centered drag handle — "Offline" on the left, the cached HH:mm on the
+  right, zero overlap (v2.1.2); cleared when live data arrives; the
+  settings "Refresh now" keeps its offline-fallback toast.
+- **Hour rail (v2.1.2)**: slim low-contrast left gutter with compact
+  bold 9sp 12-hour numerals (1..12) right-aligned just above each hour
+  gridline plus a tiny gutter tick; gutter width is user-configurable
+  via the new "Hour rail width (0 = hidden)" slider (0–32 dp, default
+  14, tightened from 22): 0 hides the rail (blocks back to 8 dp
+  padding), below 12 dp draws ticks only, 12+ draws numerals too —
+  narrower values give event blocks more width. Pure Canvas,
+  paint-only, no layout cost.
+- **Flush bezel clamping (v2.1.2)**: the card and bubble may sit flush
+  against the left, right and bottom physical screen edges (the old
+  2 dp edgeSnap floor and the bottom navigation-bar margin are removed);
+  only the top keeps the status/notification-bar clearance. "Edge dock
+  margin" is wired consistently everywhere: card dock targets X/Y, the
+  bubble's collapse + release snap offsets (previously hardcoded 6 dp),
+  and dockMarginY at the bottom (previously a hard max(10dp, nav+6dp)
+  floor) — 0 = flush against the bezel everywhere.
 - **Apps Script /exec sandbox & main sync**: the sandbox-first
   "Test label color (sandbox)" self-test button passes (GET probe +
   apply by UUID and by hex); regular label sync targets the
@@ -58,11 +66,9 @@ of truth for project context across sessions and agents.
   alpha, 0.55 docked peek) and is compositor-only (bounds + alpha,
   no layout thrashing, no full fade-out); 1:1 drag tracking; per-axis
   edge-rail docking with configurable dock margin and snap zone
-  (0 = free placement); collapse morph locks Y to the tap level
-  (clamped below the status/timer clearance, above the nav bar) and
+  (0 = free placement); collapse morph locks Y to the tap level and
   slides horizontally straight to the edge rail — no 4-quadrant corner
-  snap; the per-minute bars tick now pauses only on screen off
-  (ACTION_SCREEN_OFF/ON) and never while the overlay is visible.
+  snap; the per-minute bars tick pauses only on screen off.
 - **Event detail mini-window**: a single tap on a timeline block
   (touch-slop distinguished from scroll/drag) opens a compact second
   overlay window (programmatic `EventDetailCard`: color badge, full
@@ -87,16 +93,18 @@ of truth for project context across sessions and agents.
 
 ## Remaining checks
 
-- On-device (Moz's Lenovo Idea Tab Pro): offline flow end-to-end —
-  open the overlay offline (snapshot + "Offline • cached HH:mm" cue,
-  no "No events today" flip), run "Refresh now" offline (cache toast,
-  snapshot intact); hour-rail legibility at 20–100% opacity and in
-  portrait/landscape (numerals must stay crisp inside the 22dp gutter);
-  collapse morph feel with the new TransitionConfig timings, docked-
-  peek opacity (0.55), event detail mini-window placement near screen
-  edges, auto-pop-up timings; upcoming-block colors — a labeled block
-  that still renders wrong shows a warn-level `label color fallback`
-  line carrying its eventId/calendarId/eventLabelId.
+- On-device (Moz's Lenovo Idea Tab Pro): header cue split at the
+  narrowest card width (120 dp — "Offline"/time must not touch the
+  grabber); hour-rail slider across 0/8/14/32 (rail hidden, ticks-only,
+  numerals, wide gutter) at 20–100% opacity in both orientations; flush
+  docking at 0 dock margin on all four rails and drag-to-bezel clamping
+  (left/right/bottom flush, top keeps status clearance); bubble snap
+  offset following the dock margin. Offline flow: open overlay offline
+  (snapshot + cue, no "No events today" flip), "Refresh now" offline
+  (cache toast, snapshot intact). Collapse morph feel, docked-peek
+  opacity (0.55), detail mini-window placement, auto-pop-up timings;
+  labeled blocks that still render wrong show a warn-level
+  `label color fallback` line carrying eventId/calendarId/eventLabelId.
 - If Google returns HTTP 400 for `eventLabelVersion=1`, gate the
   parameter behind a follow-up.
 - Optional housekeeping: PR #2 per-reason drop diagnostics counters;

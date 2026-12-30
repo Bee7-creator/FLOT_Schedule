@@ -36,9 +36,11 @@
     <string name="slider_opacity">Background opacity</string>
     <string name="slider_width">Width</string>
     <string name="slider_height">Height</string>
-    <string name="slider_dock_margin">Edge dock margin</string>
+    <string name="slider_dock_margin">Edge dock margin (0 = flush)</string>
     <string name="slider_snap_zone">Edge snap zone (0 = free placement)</string>
     <string name="snap_zone_free">Free</string>
+    <string name="slider_hour_rail">Hour rail width (0 = hidden)</string>
+    <string name="hour_rail_hidden">Hidden</string>
     <string name="autotuck_title">Auto-duck bubble</string>
     <string name="autotuck_desc">Tuck the bubble halfway off-screen after the selected delay; touch or drag it to restore</string>
     <string-array name="autotuck_delay_options">
@@ -72,8 +74,7 @@
     <string name="event_detail_close">Close</string>
 
     <!-- Offline snapshot cue (header of the floating card) -->
-    <string name="offline_cached_cue">Offline \u2022 cached</string>
-    <string name="offline_cached_cue_time">Offline \u2022 cached %1$s</string>
+    <string name="offline_cached_label">Offline</string>
 
     <string name="notif_channel_name">DayFloat overlay</string>
     <string name="notif_channel_desc">Keeps the floating timeline service alive</string>

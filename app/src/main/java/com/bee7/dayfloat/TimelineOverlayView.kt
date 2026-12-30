@@ -35,16 +35,18 @@ import kotlin.math.roundToInt
  *
  *  - a top drag-handle bar (grabber pill): dragging ONLY this bar moves
  *    the floating window around the screen (free placement with soft
- *    edge-rail docking on release, handled by the service); when the
- *    service is serving the persisted offline snapshot, the header's
- *    right corner carries a subtle "Offline - cached HH:mm" cue
- *    ([setCachedHint]);
+ *    edge-rail docking on release, handled by the service). When the
+ *    service is serving the persisted offline snapshot, the header shows
+ *    "Offline" on the LEFT and the cached time (HH:mm) on the RIGHT,
+ *    around the centered handle - zero overlap ([setCachedHint]);
  *  - an optional pinned strip just below the bar, showing pinned blocks
  *    as compact pills sorted by start time (tap a pill to unpin);
  *  - a slim low-contrast hour rail on the left: compact hour numerals
  *    aligned to the hour gridlines (i.e. to the block start/end
  *    geometry) with a tiny tick per hour - flush inside the card, no
- *    heavy border or clutter;
+ *    heavy border or clutter. Its gutter width is user-configurable
+ *    ([setHourRailWidthDp], 0 = rail hidden) so the rail can be squeezed
+ *    to give event blocks more width;
  *  - a scrollable 24-hour timeline occupying the rest of the card:
  *    vertical drag scrolls to earlier/later blocks (with fling), and the
  *    view auto-scrolls the now-line into the viewport when the card
@@ -101,6 +103,8 @@ class TimelineOverlayView(context: Context) : View(context) {
         private const val HEADER_DP = 18f
         private const val PIN_STRIP_DP = 24f
         private const val SNAP_ANIM_MS = 250
+        /** Below this gutter width the numerals would clip: ticks only. */
+        private const val RAIL_NUMERAL_MIN_DP = 12f
         private val DEFAULT_EVENT_COLOR = Color.rgb(138, 180, 248)
         private val CARD_BACKGROUND = Color.parseColor("#121418")
         private val CARD_BORDER = Color.parseColor("#33FFFFFF")
@@ -127,8 +131,14 @@ class TimelineOverlayView(context: Context) : View(context) {
     /** Keys ("title|startTimeMillis") of pinned blocks; persisted by the service. */
     private var pinnedKeys: Set<String> = emptySet()
 
-    /** Subtle "Offline - cached HH:mm" header cue; empty = hidden. */
+    /** Cached time (HH:mm) for the header cue; empty = hidden. */
     private var cachedHint = ""
+
+    /** "Offline" label drawn on the header's left while cached. */
+    private val offlineLabel = context.getString(R.string.offline_cached_label)
+
+    /** Hour-rail gutter width in px; 0 hides the rail entirely. */
+    private var hourRailWidthPx = dp(14f)
 
     // Timeline scrolling state
     private val scroller = OverScroller(context)
@@ -235,7 +245,6 @@ class TimelineOverlayView(context: Context) : View(context) {
     private val cachedHintPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#9AA0A6")
         textSize = sp(8.5f)
-        textAlign = Paint.Align.RIGHT
     }
     private val bubbleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val grabberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -334,13 +343,28 @@ class TimelineOverlayView(context: Context) : View(context) {
     }
 
     /**
-     * Sets/clears the subtle "Offline - cached HH:mm" header cue shown
-     * while the overlay is serving the persisted snapshot; empty hides
-     * it again once live data arrives.
+     * Sets/clears the cached-time for the header cue shown while the
+     * overlay is serving the persisted snapshot: the view draws
+     * "Offline" on the header's LEFT and this time on its RIGHT, around
+     * the centered drag handle - zero overlap. Empty hides the cue once
+     * live data arrives.
      */
     fun setCachedHint(hint: String) {
         if (cachedHint == hint) return
         cachedHint = hint
+        invalidate()
+    }
+
+    /**
+     * Applies the user-configured hour-rail gutter width (0..32 dp).
+     * 0 hides the rail entirely (blocks start at the card's 8 dp
+     * padding); narrow widths show ticks only; from 12 dp up the compact
+     * hour numerals are drawn as well.
+     */
+    fun setHourRailWidthDp(widthDp: Int) {
+        val px = dp(widthDp.coerceIn(0, 32).toFloat())
+        if (hourRailWidthPx == px) return
+        hourRailWidthPx = px
         invalidate()
     }
 
@@ -508,9 +532,13 @@ class TimelineOverlayView(context: Context) : View(context) {
             canvas.drawRoundRect(rect, dp(2f), dp(2f), grabberPaint)
         }
 
-        // Subtle offline cue in the header's right corner while the card
-        // serves the persisted snapshot instead of live data.
+        // Split header cue while the card serves the persisted snapshot:
+        // "Offline" on the left, the cached time on the right, and the
+        // centered drag handle between them - zero overlap.
         if (cachedHint.isNotEmpty() && headerH > 0f) {
+            cachedHintPaint.textAlign = Paint.Align.LEFT
+            canvas.drawText(offlineLabel, dp(8f), dp(12.5f), cachedHintPaint)
+            cachedHintPaint.textAlign = Paint.Align.RIGHT
             canvas.drawText(cachedHint, width - dp(8f), dp(12.5f), cachedHintPaint)
         }
 
@@ -519,12 +547,14 @@ class TimelineOverlayView(context: Context) : View(context) {
         fun y(millis: Long): Float =
             timelineTop + (millis - dayStart) * ppm - scrollOffsetPx
 
-        // Slim hour rail: a low-contrast left gutter with compact hour
-        // numerals aligned to the hour gridlines (the block start/end
-        // geometry). Blocks start right of the rail; the card keeps its
-        // clean look - no heavy border, box or clutter.
-        val gutterPx = dp(22f)
-        val contentLeft = gutterPx + dp(4f)
+        // Slim, user-configurable hour rail: a low-contrast left gutter
+        // with compact hour numerals aligned to the hour gridlines (the
+        // block start/end geometry). 0 width hides the rail; narrow
+        // widths draw ticks only; from 12 dp up numerals join in. Blocks
+        // start right of the rail - no heavy border, box or clutter.
+        val railEnabled = hourRailWidthPx > 0f
+        val showNumerals = hourRailWidthPx >= dp(RAIL_NUMERAL_MIN_DP)
+        val contentLeft = if (railEnabled) hourRailWidthPx + dp(3f) else dp(8f)
         val contentRight = width - dp(8f)
 
         // Everything below belongs to the scrollable timeline area; clip
@@ -545,9 +575,13 @@ class TimelineOverlayView(context: Context) : View(context) {
             if (lineY < timelineTop - dp(12f)) continue
             if (lineY > height + dp(12f)) break
             canvas.drawLine(contentLeft, lineY, contentRight, lineY, hourLinePaint)
-            val hour12 = if (h % 12 == 0) 12 else h % 12
-            canvas.drawText("$hour12", gutterPx - dp(4f), lineY - dp(3f), hourLabelPaint)
-            canvas.drawLine(gutterPx, lineY, contentLeft, lineY, hourLinePaint)
+            if (railEnabled) {
+                if (showNumerals) {
+                    val hour12 = if (h % 12 == 0) 12 else h % 12
+                    canvas.drawText("$hour12", hourRailWidthPx - dp(2f), lineY - dp(3f), hourLabelPaint)
+                }
+                canvas.drawLine(hourRailWidthPx, lineY, contentLeft, lineY, hourLinePaint)
+            }
         }
 
         // Now-label geometry: the labels sit BELOW the line when there is

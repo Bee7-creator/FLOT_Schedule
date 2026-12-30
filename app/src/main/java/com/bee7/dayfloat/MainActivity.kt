@@ -34,7 +34,7 @@ import java.io.StringWriter
 /**
  * Minimal dark Material setup screen: permission statuses, the master
  * switch for the floating timeline, the local calendar selector and the
- * live opacity/width/height sliders. Everything persists in
+ * live opacity/width/height/hour-rail sliders. Everything persists in
  * SharedPreferences via [Prefs]; every change notifies [OverlayService]
  * immediately so the floating card updates live.
  *
@@ -73,6 +73,10 @@ import java.io.StringWriter
  * (Off/3s/5s/10s/1m/2m) that auto-expands the bubble near a block's end
  * and how long the card stays expanded (3s/5s/10s/1m/2m) before it
  * returns to the bubble.
+ *
+ * Hour rail: a slider (0-32 dp, 0 = hidden) controls how much gutter
+ * the slim left hour axis gets inside the floating card; lower values
+ * give the event blocks more width.
  *
  * Every startup path is wrapped in a fail-safe handler: if anything in
  * the normal setup throws, the full stack trace is rendered in a
@@ -117,11 +121,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvHeightValue: TextView
     private lateinit var tvDockMarginValue: TextView
     private lateinit var tvSnapZoneValue: TextView
+    private lateinit var tvHourRailValue: TextView
     private lateinit var sbOpacity: SeekBar
     private lateinit var sbWidth: SeekBar
     private lateinit var sbHeight: SeekBar
     private lateinit var sbDockMargin: SeekBar
     private lateinit var sbSnapZone: SeekBar
+    private lateinit var sbHourRail: SeekBar
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -163,11 +169,13 @@ class MainActivity : AppCompatActivity() {
         tvHeightValue = findViewById(R.id.tv_height_value)
         tvDockMarginValue = findViewById(R.id.tv_dock_margin_value)
         tvSnapZoneValue = findViewById(R.id.tv_snap_zone_value)
+        tvHourRailValue = findViewById(R.id.tv_hour_rail_value)
         sbOpacity = findViewById(R.id.sb_opacity)
         sbWidth = findViewById(R.id.sb_width)
         sbHeight = findViewById(R.id.sb_height)
         sbDockMargin = findViewById(R.id.sb_dock_margin)
         sbSnapZone = findViewById(R.id.sb_snap_zone)
+        sbHourRail = findViewById(R.id.sb_hour_rail)
 
         findViewById<MaterialButton>(R.id.btn_overlay).setOnClickListener {
             startActivity(
@@ -328,6 +336,15 @@ class MainActivity : AppCompatActivity() {
             Prefs.SNAP_ZONE_DEFAULT - Prefs.SNAP_ZONE_MIN,
             tvSnapZoneValue
         ) { value -> if (value == 0) getString(R.string.snap_zone_free) else "${value}dp" }
+
+        bindSlider(
+            sbHourRail,
+            Prefs.HOUR_RAIL_WIDTH_MIN,
+            Prefs.HOUR_RAIL_WIDTH_MAX - Prefs.HOUR_RAIL_WIDTH_MIN,
+            Prefs.getHourRailWidthDp(this) - Prefs.HOUR_RAIL_WIDTH_MIN,
+            Prefs.HOUR_RAIL_WIDTH_DEFAULT - Prefs.HOUR_RAIL_WIDTH_MIN,
+            tvHourRailValue
+        ) { value -> if (value == 0) getString(R.string.hour_rail_hidden) else "${value}dp" }
     }
 
     // ------------------------------------------------------------------
@@ -601,6 +618,7 @@ class MainActivity : AppCompatActivity() {
             R.id.sb_height -> Prefs.setHeightDp(this, value)
             R.id.sb_dock_margin -> Prefs.setDockMarginDp(this, value)
             R.id.sb_snap_zone -> Prefs.setSnapZoneDp(this, value)
+            R.id.sb_hour_rail -> Prefs.setHourRailWidthDp(this, value)
         }
     }
 
