@@ -90,6 +90,28 @@ of truth for project context across sessions and agents.
   shift to `surface_elevated_active` when expanded, left-accent
   indented child rows, layered `surface_elevated` surfaces, tonal pill
   buttons for Choose calendars / Refresh now.
+- **Settings UI Expressive polish (v2.1.4, bee2, PR #19)**: Material 3
+  Expressive refinements adapted from the aShellYou reference (visual
+  patterns only — no source copied, no dependencies added):
+  stepped surface-container layering (permission child rows moved to
+  the darker `surface_dark` tone so grouped rows read as a layer below
+  the `surface_elevated` section cards, expanded header stays on
+  `surface_elevated_active`); harmonized corner radii (all section
+  cards 20 dp, nested child rows 14 dp, status pill fully rounded);
+  stroke-free tonal pills everywhere (the 5 in-row
+  `OutlinedButton`s — Overlay/Calendar/Notifications settings,
+  Refresh calendars, Google connect — swapped to `TonalButton`,
+  matching the existing full-width Choose calendars / Refresh now
+  pills); the permissions status pill lost its 1 dp outline stroke and
+  now carries its state in color (new `permissions_pill_bg_granted`
+  drawable — status_ok green at low alpha — plus status_ok text when
+  all 3 permissions are granted, swapped in
+  `MainActivity.refreshPermissionsPill`); the expanded permission rows
+  are inset symmetrically (`paddingEnd` added to the container) for
+  the softly-grouped accordion look. Chevron animation, tonal header
+  shift, fade timing and every behavior (offline snapshot, hour rail,
+  bezel clamping, dock margin, TransitionConfig, HTTP-400 gate) are
+  untouched; versionName stays 2.1.0 / versionCode 3.
 - **HTTP 400 gate for `eventLabelVersion` (v2.1.3, bee2, PR #18)**:
   if Google ever rejects `eventLabelVersion=1` with HTTP 400, the
   failing page is retried once without the parameter and every later
@@ -130,15 +152,18 @@ of truth for project context across sessions and agents.
   opacity (0.55), detail mini-window placement, auto-pop-up timings;
   labeled blocks that still render wrong show a warn-level
   `label color fallback` line carrying eventId/calendarId/eventLabelId.
+  New for the Expressive polish (PR #19): the settings screen at a
+  glance — stepped child rows vs section cards, harmonized 20/14 dp
+  radii, stroke-free tonal pills, and the green all-granted pill state.
 - Optional housekeeping resolved by bee2 (PR #18): the PR #2
   per-reason drop diagnostics counters already exist
   (`CalendarReader.DropStats`, logged every Events-fallback refresh)
   and every GitHub Actions step already runs a v4/Node-20 action —
   nothing left to bump.
-- CI confirmation for PR #18: watch the `assembleDebug` Actions run
-  on main after the merge (PR branches get no check runs). Moz merges
-  PR #18 himself; the deferred `build.yml` concurrency guard is the
-  only open follow-up after it.
+- CI confirmation for PR #19: the `assembleDebug` Actions run on main
+  after the merge is the build confirmation (PR branches get no check
+  runs). Moz merges PR #19 with one click; the deferred `build.yml`
+  concurrency guard remains the only workflow follow-up.
 
 ## Workflow rules (hard constraints)
 
@@ -146,6 +171,10 @@ of truth for project context across sessions and agents.
   `push_files`/`create_or_update_file` -> verify with `get_commit`
   stats -> `create_pull_request` -> `merge_pull_request`. Never clone
   or build locally.
+- Never push files under `.github/workflows/` — the connector's OAuth
+  token lacks the `Workflows` write permission and any push touching
+  them is rejected wholesale with 403 (bee2, 2026-12-30). Leave
+  workflow edits for Moz to apply manually.
 - CI (`assembleDebug`) triggers only on pushes to main/master and
   workflow_dispatch; PR branches get no check runs, so confirm builds
   by landing changes on main and watching the Actions run.

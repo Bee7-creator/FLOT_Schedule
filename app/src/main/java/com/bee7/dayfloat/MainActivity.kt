@@ -410,6 +410,18 @@ class MainActivity : AppCompatActivity() {
         if (hasCalendarPermission()) granted++
         if (hasNotificationPermission()) granted++
         permissionsPill.text = getString(R.string.permissions_pill_granted, granted, 3)
+        // Expressive chip semantics: the pill itself carries the state -
+        // green tonal surface + status_ok text when everything is granted,
+        // the neutral primary-toned pill otherwise (both stroke-free,
+        // fully rounded; no outline restyling needed here).
+        val allGranted = granted == 3
+        permissionsPill.setBackgroundResource(
+            if (allGranted) R.drawable.permissions_pill_bg_granted
+            else R.drawable.permissions_pill_bg
+        )
+        permissionsPill.setTextColor(
+            getColor(if (allGranted) R.color.status_ok else R.color.primary)
+        )
     }
 
     // ------------------------------------------------------------------

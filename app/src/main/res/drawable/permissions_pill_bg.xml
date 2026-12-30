@@ -1,8 +1,7 @@
+<!-- Fully-rounded tonal pill (M3 Expressive): stroke-free, stepped
+     tonal surface instead of the old outlined chip. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <solid android:color="#2E3542" />
-    <corners android:radius="20dp" />
-    <stroke
-        android:width="1dp"
-        android:color="#3DFFFFFF" />
+    <corners android:radius="999dp" />
 </shape>

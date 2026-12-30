@@ -1,0 +1,9 @@
+<!-- "All permissions granted" variant of the status pill: the same
+     fully-rounded tonal pill shape, tinted with the status_ok green at
+     low alpha (M3 Expressive chip semantics - color carries the state,
+     no stroke needed). MainActivity swaps this in when n == 3. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#2A81C995" />
+    <corners android:radius="999dp" />
+</shape>
