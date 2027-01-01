@@ -70,6 +70,15 @@
         <item>2m</item>
     </string-array>
 
+    <!-- v2.1.5 scheduled sleep / auto-wake (background quiet hours) -->
+    <string name="sleep_section_title">Auto sleep / wake schedule</string>
+    <string name="sleep_section_desc">Hide the floating timeline at the sleep time and bring it back at the wake time. Cross-midnight windows (e.g. 23:30 to 06:30) are supported.</string>
+    <string name="sleep_time_label">Sleep at</string>
+    <string name="wake_time_label">Wake at</string>
+    <string name="sleep_time_picker_title">Sleep time</string>
+    <string name="wake_time_picker_title">Wake time</string>
+    <string name="sleep_exact_hint">Exact alarms are not granted - the schedule may fire a few minutes late</string>
+
     <!-- Event detail mini-window (tap a timeline block) -->
     <string name="event_detail_close">Close</string>
 

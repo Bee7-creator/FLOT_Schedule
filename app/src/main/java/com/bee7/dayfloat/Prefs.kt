@@ -9,8 +9,9 @@ import android.content.SharedPreferences
  * the bubble, the auto-pop-up threshold/duration near a block's end, the
  * hour-rail gutter width, the last snapped corner, the set of device
  * calendar IDs the user wants to see on the timeline, the set of pinned
- * event-block keys and the Google Calendar data source (OAuth tokens,
- * calendar selection, offline event cache).
+ * event-block keys, the Google Calendar data source (OAuth tokens,
+ * calendar selection, offline event cache) and the v2.1.5 scheduled
+ * sleep / auto-wake quiet-hours window.
  *
  * Token values are only ever written or read here; they are never
  * logged anywhere in the app.
@@ -270,6 +271,55 @@ object Prefs {
     fun getAutoPopupExpandIndex(context: Context): Int =
         AUTO_POPUP_EXPAND_OPTIONS_SECONDS.indexOf(getAutoPopupExpandSeconds(context))
             .coerceAtLeast(0)
+
+    // ------------------------------------------------------------------
+    // Scheduled sleep / auto-wake (v2.1.5 background quiet hours)
+    // ------------------------------------------------------------------
+
+    /**
+     * The daily quiet-hours window that hides the floating timeline at
+     * the sleep time and restores it at the wake time. Both times are
+     * stored as minutes-from-midnight (0..1439) so window membership is
+     * a pure integer comparison; sleep > wake encodes a cross-midnight
+     * window (e.g. 23:30 -> 06:30) that wraps around midnight.
+     */
+    private const val KEY_SLEEP_SCHEDULE_ENABLED = "enabled"
+    private const val KEY_SLEEP_MINUTES = "sleepMinutesFromMidnight"
+    private const val KEY_WAKE_MINUTES = "wakeMinutesFromMidnight"
+
+    private const val MINUTES_PER_DAY = 24 * 60
+
+    /** Quiet-hours schedule defaults: enabled off, 23:30 -> 06:30. */
+    const val SLEEP_ENABLED_DEFAULT = false
+    const val SLEEP_MINUTES_DEFAULT = 23 * 60 + 30
+    const val WAKE_MINUTES_DEFAULT = 6 * 60 + 30
+
+    fun isSleepScheduleEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SLEEP_SCHEDULE_ENABLED, SLEEP_ENABLED_DEFAULT)
+
+    fun setSleepScheduleEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SLEEP_SCHEDULE_ENABLED, enabled).apply()
+    }
+
+    fun getSleepMinutesFromMidnight(context: Context): Int =
+        prefs(context).getInt(KEY_SLEEP_MINUTES, SLEEP_MINUTES_DEFAULT)
+            .coerceIn(0, MINUTES_PER_DAY - 1)
+
+    fun setSleepMinutesFromMidnight(context: Context, minutes: Int) {
+        prefs(context).edit()
+            .putInt(KEY_SLEEP_MINUTES, minutes.coerceIn(0, MINUTES_PER_DAY - 1))
+            .apply()
+    }
+
+    fun getWakeMinutesFromMidnight(context: Context): Int =
+        prefs(context).getInt(KEY_WAKE_MINUTES, WAKE_MINUTES_DEFAULT)
+            .coerceIn(0, MINUTES_PER_DAY - 1)
+
+    fun setWakeMinutesFromMidnight(context: Context, minutes: Int) {
+        prefs(context).edit()
+            .putInt(KEY_WAKE_MINUTES, minutes.coerceIn(0, MINUTES_PER_DAY - 1))
+            .apply()
+    }
 
     // ------------------------------------------------------------------
     // Settings UI state

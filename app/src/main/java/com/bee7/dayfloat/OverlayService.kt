@@ -90,6 +90,14 @@ import kotlin.math.sin
  * The window is a pure TYPE_APPLICATION_OVERLAY: no Activity and no
  * Picture-in-Picture is ever launched for the floating view.
  *
+ * Quiet hours (v2.1.5): when the scheduled sleep time fires, the floating
+ * window, the 60 s poll, the calendar observer, the auto-duck / auto-pop-up
+ * timers and the per-minute tick are all torn down while the foreground
+ * service itself stays alive (idle, notification kept) so the wake alarm
+ * can restore everything with a plain startService call - no background
+ * foreground-service start is ever needed. The schedule lives in
+ * [Prefs] and the alarms are owned by [SleepWakeReceiver].
+ *
  * Data sources:
  *  - Google Calendar (when connected and selected in [Prefs]): every 60 s
  *    tick the day window is re-fetched through [GoogleCalendarClient]
@@ -213,6 +221,19 @@ class OverlayService : Service() {
             teardown()
             stopSelf()
             return START_NOT_STICKY
+        }
+        if (action == ACTION_SLEEP) {
+            enterQuietHours()
+            return START_STICKY
+        }
+        if (action == ACTION_WAKE) {
+            exitQuietHours()
+            return START_STICKY
+        }
+        if (isSleeping) {
+            // Sticky restart during quiet hours: keep the window hidden.
+            Log.d(TAG, "Service restarted during quiet hours - overlay stays hidden")
+            return START_STICKY
         }
         if (overlayView == null) {
             showOverlay()
@@ -364,6 +385,39 @@ class OverlayService : Service() {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Quiet hours (v2.1.5 scheduled sleep / auto-wake)
+    // ------------------------------------------------------------------
+
+    /**
+     * Scheduled sleep: removes the floating window and stops every piece
+     * of work owned by the service - the 60 s poll, the calendar
+     * ContentObserver, the system-broadcast handling, the auto-duck and
+     * auto-pop-up timers and the per-minute tick ([teardown] does all of
+     * it) - while the foreground service itself stays alive so the wake
+     * alarm can restore the overlay with a plain startService call. The
+     * silent notification stays as the "DayFloat is running" anchor.
+     */
+    private fun enterQuietHours() {
+        if (isSleeping) return
+        isSleeping = true
+        Log.d(TAG, "Quiet hours: overlay hidden until the scheduled wake time")
+        teardown()
+    }
+
+    /**
+     * Scheduled wake: rebuilds the floating window exactly like a fresh
+     * start ([showOverlay] restores the cached snapshot, re-registers the
+     * calendar monitoring and re-schedules the tick and auto-pop-up
+     * probes). A stale wake while not sleeping is a no-op.
+     */
+    private fun exitQuietHours() {
+        if (!isSleeping) return
+        isSleeping = false
+        Log.d(TAG, "Quiet hours ended - restoring the overlay")
+        showOverlay()
+    }
+
     /** Empty-state text matching the active data source and permissions. */
     private fun emptyMessage(): String = when {
         Prefs.isGoogleSource(this) && GoogleAuth.isConnected(this) ->
@@ -486,6 +540,7 @@ class OverlayService : Service() {
     // ------------------------------------------------------------------
 
     private fun refreshEvents() {
+        if (isSleeping) return
         val view = overlayView ?: return
         val startMillis = CalendarReader.startOfDay(System.currentTimeMillis())
         val endMillis = CalendarReader.endOfDay(startMillis)
@@ -1475,6 +1530,9 @@ class OverlayService : Service() {
         const val ACTION_REFRESH_PREFS = "com.bee7.dayfloat.action.REFRESH_PREFS"
         /** Manual Refresh action from the running notification. */
         const val ACTION_REFRESH = "com.bee7.dayfloat.action.REFRESH"
+        /** v2.1.5 quiet hours: scheduled sleep / auto-wake, sent by [SleepWakeReceiver]. */
+        const val ACTION_SLEEP = "com.bee7.dayfloat.action.SLEEP"
+        const val ACTION_WAKE = "com.bee7.dayfloat.action.WAKE"
 
         private const val CHANNEL_ID = "dayfloat_overlay_channel"
         private const val NOTIFICATION_ID = 42
@@ -1491,6 +1549,10 @@ class OverlayService : Service() {
         private const val CORNER_BOTTOM_RIGHT = 3
 
         var isRunning = false
+            private set
+
+        /** True while scheduled quiet hours have the floating window removed. */
+        var isSleeping = false
             private set
     }
 }
