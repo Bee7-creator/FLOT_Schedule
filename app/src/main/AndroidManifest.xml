@@ -7,6 +7,15 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
+    <!-- v2.1.5 scheduled sleep / auto-wake: RECEIVE_BOOT_COMPLETED lets the
+         quiet-hours receiver re-arm its two daily alarms after a reboot
+         (AlarmManager alarms do not survive reboots). SCHEDULE_EXACT_ALARM
+         is optional - when it is not granted (Android 14+ denies it by
+         default for new installs), the alarms degrade to windowed alarms
+         that may fire a few minutes late. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+
     <!-- Needed for the Google Calendar source (read-only REST API + OAuth).
          The device calendar provider stays available as the offline fallback,
          so the app keeps working without any network. -->
@@ -54,5 +63,24 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="floating_day_view_calendar_timeline_overlay" />
         </service>
+
+        <!-- v2.1.5 scheduled sleep / auto-wake: lightweight receiver that
+             forwards the daily sleep/wake alarms to the running overlay
+             service and re-arms them after BOOT_COMPLETED / TIME_SET /
+             TIMEZONE_CHANGED. exported=false: the only external actions
+             here are protected system broadcasts, which the system
+             delivers to non-exported receivers as well; the app never
+             starts anything from the receiver while in the background. -->
+        <receiver
+            android:name=".SleepWakeReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.bee7.dayfloat.action.SLEEP" />
+                <action android:name="com.bee7.dayfloat.action.WAKE" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

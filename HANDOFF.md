@@ -5,11 +5,17 @@ of truth for project context across sessions and agents.
 
 ## Agents
 
-- Agent on record: **bee2** (took over from **Bee** on 2026-12-30; all
-  prior context and prior work in this repo — the entire v2 / v2.1 /
-  v2.1.1 / v2.1.2 line below — is Bee's).
+- Agent on record: **AZZ** (took over from **bee2** on 2027-01-01).
+- **bee2** owned the v2.1.2 -> v2.1.4 line (hour rail, flush bezel
+  clamping, dock-margin wiring, HTTP-400 gate, the Expressive settings
+  polish in PR #19 and the workflow-guard analysis) and wrote the
+  handoff discipline this file follows. **Bee** owns all pre-2026-12-30
+  work (the entire v2 / v2.1 / v2.1.1 line and the original overlay
+  engine). v2.1.5 below is AZZ's first change to this repo and re-uses
+  both predecessors' patterns without reworking them.
 - The user is **Moz** — when Moz introduces a new agent, reference
-  the prior agent (bee2, or Bee for pre-2026-12-30 work) by name.
+  the prior agent (AZZ, or bee2 for pre-2027-01-01 work, or Bee for
+  pre-2026-12-30 work) by name.
 - Read this file plus the recent merged PRs before touching anything;
   keep every change minimal and targeted.
 
@@ -112,6 +118,45 @@ of truth for project context across sessions and agents.
   shift, fade timing and every behavior (offline snapshot, hour rail,
   bezel clamping, dock margin, TransitionConfig, HTTP-400 gate) are
   untouched; versionName stays 2.1.0 / versionCode 3.
+- **Scheduled sleep / auto-wake (v2.1.5, AZZ — code complete, PR open,
+  pending merge + on-device checks)**: a daily background quiet-hours
+  window that hides the floating timeline at the sleep time and restores
+  it at the wake time. Storage: three SharedPreferences keys via [Prefs]
+  — `enabled`, `sleepMinutesFromMidnight`, `wakeMinutesFromMidnight`
+  (minutes-from-midnight 0..1439, defaults 23:30 / 06:30) — so window
+  membership is a pure integer comparison and a cross-midnight window
+  (sleep > wake, e.g. 23:30 -> 06:30) wraps around midnight; equal
+  values are a zero-length window (never quiet).
+  Settings UI: a new Expressive section card on the setup screen
+  (stepped `surface_elevated` card, 20 dp radius, tonal pills) with a
+  switch and Sleep/Wake rows opened as Material time pickers (device
+  12/24 h format, stable 24 h HH:mm on the buttons). Every change calls
+  `SleepWakeReceiver.scheduleAlarms` + `reconcileQuietHours`, so the
+  state applies immediately (enabling the schedule inside the window
+  sleeps the running overlay right away).
+  Alarms: `SleepWakeReceiver` (new, manifest-registered, exported=false)
+  arms two one-shot `RTC_WAKEUP` alarms — exact via
+  `setExactAndAllowWhileIdle` when SCHEDULE_EXACT_ALARM is granted,
+  gracefully degrading to a 10-minute `setWindow` when it is not
+  (Android 14+ denies it by default; the settings card shows a small
+  hint instead of an error). Both alarms re-arm after every fire and on
+  BOOT_COMPLETED / TIME_SET / TIMEZONE_CHANGED, where a manual clock
+  jump is also reconciled (moved into the window -> sleep, out -> wake).
+  Sleep behavior: the receiver only ROUTES to the running
+  [OverlayService] with a plain `startService` (the process holds a
+  running FGS, so no background FGS start is ever attempted; if the
+  service is not running the action is dropped) — the service's
+  `enterQuietHours` reuses `teardown` to remove the overlay window and
+  stop the 60 s poll, calendar observer, screen broadcasts, auto-duck,
+  auto-pop-up timers and per-minute tick, while the specialUse FGS
+  itself stays alive (idle, silent notification kept) so `exitQuietHours`
+  can rebuild everything through `showOverlay` at the wake time. A
+  sticky restart during quiet hours stays hidden (`isSleeping` guard in
+  `onStartCommand` + `refreshEvents`).
+  Also restored in this change: the missing root `</LinearLayout>` in
+  `activity_main.xml` (the file was unparseable — `aapt` would have
+  failed the build). Version bump deferred (versionName stays 2.1.0 /
+  versionCode 3, same convention as the v2.1.3 HTTP-400 gate).
 - **HTTP 400 gate for `eventLabelVersion` (v2.1.3, bee2, PR #18)**:
   if Google ever rejects `eventLabelVersion=1` with HTTP 400, the
   failing page is retried once without the parameter and every later
@@ -155,6 +200,20 @@ of truth for project context across sessions and agents.
   New for the Expressive polish (PR #19): the settings screen at a
   glance — stepped child rows vs section cards, harmonized 20/14 dp
   radii, stroke-free tonal pills, and the green all-granted pill state.
+- Quiet hours (v2.1.5) on the same device, four checks:
+  (1) with the schedule enabled at 23:30/06:30 and the overlay running,
+  the card is gone at 23:30 and back at 06:30 (logcat tag `DayFloat`:
+  "Quiet hours: overlay hidden" / "Quiet hours ended");
+  (2) cross-midnight window actually used (set 01:00/05:00, verify the
+  same behavior within the same night);
+  (3) exact-alarm degradation: with SCHEDULE_EXACT_ALARM not granted
+  (Settings -> Apps -> DayFloat -> Alarms & reminders), the schedule
+  still works via windowed alarms and the settings card shows the
+  "may fire a few minutes late" hint;
+  (4) reboot inside the quiet window with the schedule enabled: after
+  BOOT_COMPLETED the alarms are re-armed (the overlay stays hidden
+  until the wake time — the overlay itself never auto-starts on boot,
+  same as before v2.1.5).
 - Optional housekeeping resolved by bee2 (PR #18): the PR #2
   per-reason drop diagnostics counters already exist
   (`CalendarReader.DropStats`, logged every Events-fallback refresh)
