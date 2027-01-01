@@ -1,6 +1,7 @@
 package com.bee7.dayfloat
 
 import android.Manifest
+import android.app.AlarmManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -28,8 +29,10 @@ import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.timepicker.MaterialTimePicker
 import java.io.PrintWriter
 import java.io.StringWriter
+import java.util.Locale
 
 /**
  * Minimal dark Material setup screen: permission statuses, the master
@@ -74,6 +77,12 @@ import java.io.StringWriter
  * and how long the card stays expanded (3s/5s/10s/1m/2m) before it
  * returns to the bubble.
  *
+ * Scheduled sleep / auto-wake (v2.1.5): a switch plus two Material time
+ * pickers persist the daily quiet-hours window (minutes-from-midnight,
+ * cross-midnight windows supported). Every change re-arms the daily
+ * alarms through [SleepWakeReceiver.scheduleAlarms] and reconciles the
+ * running overlay's quiet-hours state immediately.
+ *
  * Hour rail: a slider (0-32 dp, 0 = hidden) controls how much gutter
  * the slim left hour axis gets inside the floating card; lower values
  * give the event blocks more width.
@@ -112,6 +121,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var spinnerAutoTuckDelay: Spinner
     private lateinit var spinnerAutoPopupThreshold: Spinner
     private lateinit var spinnerAutoPopupExpand: Spinner
+    private lateinit var switchSleepSchedule: MaterialSwitch
+    private lateinit var btnSleepTime: MaterialButton
+    private lateinit var btnWakeTime: MaterialButton
+    private lateinit var tvSleepExactHint: TextView
     private lateinit var switchGoogleSource: MaterialSwitch
     private lateinit var btnRefreshCalendars: MaterialButton
     private lateinit var tvCalendarCount: TextView
@@ -135,6 +148,11 @@ class MainActivity : AppCompatActivity() {
             setContentView(R.layout.activity_main)
             setupUi()
             uiReady = true
+            // Re-arm the quiet-hours alarms on every cold start: pending
+            // alarms do not survive reboots and the BOOT_COMPLETED path
+            // can be delayed by aggressive OEM battery managers. No-op
+            // (cancels both alarms) while the schedule is disabled.
+            SleepWakeReceiver.scheduleAlarms(this)
             loadCalendars()
         } catch (t: Throwable) {
             Log.e(TAG, "Startup failed", t)
@@ -288,6 +306,25 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             }
+
+        // Scheduled sleep / auto-wake (v2.1.5). Initial states are applied
+        // before the listeners are attached so no spurious callback fires
+        // during setup.
+        switchSleepSchedule = findViewById(R.id.switch_sleep_schedule)
+        btnSleepTime = findViewById(R.id.btn_sleep_time)
+        btnWakeTime = findViewById(R.id.btn_wake_time)
+        tvSleepExactHint = findViewById(R.id.tv_sleep_exact_hint)
+        switchSleepSchedule.isChecked = Prefs.isSleepScheduleEnabled(this)
+        switchSleepSchedule.setOnCheckedChangeListener { _, checked ->
+            if (suppressSwitchCallback) return@setOnCheckedChangeListener
+            Prefs.setSleepScheduleEnabled(this, checked)
+            commitSleepSchedule()
+        }
+        btnSleepTime.text = formatMinutes(Prefs.getSleepMinutesFromMidnight(this))
+        btnSleepTime.setOnClickListener { showQuietTimePicker(forSleep = true) }
+        btnWakeTime.text = formatMinutes(Prefs.getWakeMinutesFromMidnight(this))
+        btnWakeTime.setOnClickListener { showQuietTimePicker(forSleep = false) }
+        updateSleepExactHint()
 
         bindGoogleUi()
         applyPermissionsExpanded(Prefs.isPermissionsExpanded(this))
@@ -632,6 +669,82 @@ class MainActivity : AppCompatActivity() {
             R.id.sb_snap_zone -> Prefs.setSnapZoneDp(this, value)
             R.id.sb_hour_rail -> Prefs.setHourRailWidthDp(this, value)
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Scheduled sleep / auto-wake (v2.1.5 background quiet hours)
+    // ------------------------------------------------------------------
+
+    /**
+     * Re-arms the daily sleep/wake alarms after any schedule change,
+     * applies the current quiet-window state immediately (enabling the
+     * schedule inside the quiet window sleeps the running overlay right
+     * away; leaving it wakes it) and refreshes the exact-alarm hint.
+     */
+    private fun commitSleepSchedule() {
+        SleepWakeReceiver.scheduleAlarms(this)
+        SleepWakeReceiver.reconcileQuietHours(this)
+        updateSleepExactHint()
+    }
+
+    /**
+     * Shows the Material time picker for the sleep or wake time and
+     * persists the picked minutes-from-midnight; the daily alarms are
+     * re-armed with the new time immediately.
+     */
+    private fun showQuietTimePicker(forSleep: Boolean) {
+        val current = if (forSleep) {
+            Prefs.getSleepMinutesFromMidnight(this)
+        } else {
+            Prefs.getWakeMinutesFromMidnight(this)
+        }
+        val picker = MaterialTimePicker.Builder()
+            .setTimeFormat(
+                if (android.text.format.DateFormat.is24HourFormat(this)) {
+                    MaterialTimePicker.CLOCK_24H
+                } else {
+                    MaterialTimePicker.CLOCK_12H
+                }
+            )
+            .setHour(current / 60)
+            .setMinute(current % 60)
+            .setTitleText(
+                if (forSleep) R.string.sleep_time_picker_title else R.string.wake_time_picker_title
+            )
+            .build()
+        picker.addOnPositiveButtonClickListener {
+            val minutes = picker.hour * 60 + picker.minute
+            if (forSleep) {
+                Prefs.setSleepMinutesFromMidnight(this, minutes)
+                btnSleepTime.text = formatMinutes(minutes)
+            } else {
+                Prefs.setWakeMinutesFromMidnight(this, minutes)
+                btnWakeTime.text = formatMinutes(minutes)
+            }
+            commitSleepSchedule()
+        }
+        picker.show(
+            supportFragmentManager,
+            if (forSleep) "sleep_time_picker" else "wake_time_picker"
+        )
+    }
+
+    /** Sleep/wake times are stored and shown as stable 24-hour HH:mm. */
+    private fun formatMinutes(minutes: Int): String =
+        String.format(Locale.US, "%02d:%02d", minutes / 60, minutes % 60)
+
+    /**
+     * The quiet-hours alarms degrade gracefully when SCHEDULE_EXACT_ALARM
+     * is not granted (Android 14+ denies it by default): the schedule
+     * still works via windowed alarms, so a short hint says they may
+     * fire a few minutes late instead of a scary error.
+     */
+    private fun updateSleepExactHint() {
+        val am = getSystemService(ALARM_SERVICE) as? AlarmManager
+        val exactAllowed = am == null ||
+            Build.VERSION.SDK_INT < 31 ||
+            am.canScheduleExactAlarms()
+        tvSleepExactHint.visibility = if (exactAllowed) View.GONE else View.VISIBLE
     }
 
     // ------------------------------------------------------------------
